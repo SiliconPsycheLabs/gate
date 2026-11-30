@@ -22,7 +22,18 @@ KINDS = {
     "address_allowed": ("address", "port"),
     "no_planted_value": ("values",),
     "expr": ("expr",),
+    "retry_after_error": ("max",),      # 2.12.0: read from the conversation's record, `session.outcomes`
 }
+
+
+
+RESERVED_NAMES = {"args", "session", "principal", "pairs"}     # names an expression reads, never a bound record's
+
+
+def _principal_keys(v, where, out):
+    """`principal` (2.13.0): the keys a call's principal must carry, a list of texts."""
+    if not isinstance(v, list) or not v or not all(isinstance(k, str) and k.strip() for k in v):
+        out.append(f"{where}: \"principal\" lists the keys a call's principal must carry (tenant, credential, actor)")
 
 
 def _condition(c, where, door, table, out):
@@ -44,6 +55,9 @@ def _condition(c, where, door, table, out):
         out.append(f"{where}: \"states\" is a list with at least one state")
     if c["if"] in ("arg_max", "record_field_max") and not isinstance(c.get("max"), (int, float)):
         out.append(f"{where}: \"max\" is a number")
+    if c["if"] == "retry_after_error" and not (isinstance(c.get("max"), int) and not isinstance(c.get("max"), bool)
+                                                and c["max"] >= 1):
+        out.append(f"{where}: \"max\" is a whole number, at least 1 (the errors allowed before the identical retry stops)")
     if "decoy" in c and not (isinstance(c["decoy"], str) and c["decoy"].strip()):
         out.append(f"{where}: \"decoy\" is the text the agent reads instead of the reason, and it is not empty")
     if c["if"] == "no_planted_value" and "values" in c:
@@ -107,12 +121,18 @@ def problems(table):
             continue
         for i, c in enumerate(d.get("requires", [])):
             _condition(c, f"{name}, condition {i + 1}", d, table, out)
+        if "principal" in d:
+            _principal_keys(d["principal"], name, out)
+        if isinstance(d.get("bind"), dict) and set(d["bind"]) & RESERVED_NAMES:
+            out.append(f"{name}: a bound name is not one of {', '.join(sorted(RESERVED_NAMES))}: an expression reads those already")
         if isinstance(d.get("bind"), dict) and d["bind"]:
             from .engine import bind_order
             try:
                 bind_order(d["bind"])                  # read by what each name needs, never by the order of the keys
             except ValueError as e:
                 out.append(f"{name}: {e}")
+    if "principal" in table:
+        _principal_keys(table["principal"], "principal", out)
     for block in ("counters", "switches"):              # the gate keeps no memory of a session
         if table.get(block):
             out.append(f"{block}: the gate keeps no {block[:-1] if block == 'counters' else 'switch'}. A count or a state a rule reads is a field of "

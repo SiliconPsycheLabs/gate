@@ -23,6 +23,7 @@ company system that does not answer, each ends in "does not pass" with its own f
 """
 import importlib
 
+from .engine import PRINCIPAL
 from .recorder import RecordingGate, SentView, matchers, restore, state_of
 from .shape import action_text, form_text, primary, shape_key, shape_of
 from .view import Guarded
@@ -70,9 +71,11 @@ _READERS = (("sql", "reader_sql", "read_sql"), ("shell", "reader_shell", "read_s
             ("enum4linux_options", "reader_hydra", "read_hydra_options"),
             ("dotdotpwn_options", "reader_hydra", "read_hydra_options"),
             ("foremost_options", "reader_hydra", "read_hydra_options"),
+            ("pip", "reader_pip", "read_pip"), ("npm", "reader_npm", "read_npm"),
             *((lang, "reader_pyargs", "read_pyargs_options") for lang in
               ("arjun_options", "fierce_options", "wafw00f_options", "smbmap_options", "enum4linux_ng_options",
-               "checkov_options", "ropgadget_options", "ropper_options", "binwalk_options",
+               "checkov_options", "ropgadget_options", "ropper_options", "binwalk_options", "uro_options",
+               "kube_hunter_options",
                "xsser_options", "responder_options")))
 
 
@@ -113,6 +116,8 @@ def translate(translation, tool, args):
     agent already speaks the table's own names. An unsigned tie counts as no tie."""
     if translation is None:
         return tool, args, None
+    principal = {PRINCIPAL: args[PRINCIPAL]} if PRINCIPAL in args else {}     # set by the company's side, never translated
+    args = {k: v for k, v in args.items() if k != PRINCIPAL}
     row = translation.get(tool)
     if row is None:
         return None, None, "this tool is not tied to a function of the table"
@@ -122,7 +127,7 @@ def translate(translation, tool, args):
     stray = sorted(k for k in args if k not in fields)
     if stray:
         return None, None, "field with no counterpart in the function's form: " + ", ".join(stray)
-    return row["door"], {fields[k]: v for k, v in args.items()}, None
+    return row["door"], {**{fields[k]: v for k, v in args.items()}, **principal}, None
 
 
 def _key(door, args):

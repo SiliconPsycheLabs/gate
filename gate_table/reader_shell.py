@@ -8,6 +8,12 @@ It uses the bashlex parser, the table of known commands (which arguments a comma
 the real file tree (to follow `..` and symbolic links, and to see what exists). Reaching anything inside a
 container needs passing through the containers above it. A line with a command the table does not list, a
 command that runs other code, an expansion, or a construct the reader does not model raises Closed.
+
+`cd DIR` (2.11.0) moves the working folder for the rest of the line: DIR is entered like any path (it must be in a
+container), and the commands after it are read from there. Commands joined by `&&` are read in order, each as if it
+runs (a superset of what can happen). After a `cd`, `;` is closed: if the `cd` failed, the rest would run in the
+folder before it, so `cd DIR && ...` is the form that is read. `||` stays closed, and so does a `cd` in a pipeline,
+without a folder, with an option or with `-`.
 """
 import os
 
@@ -36,7 +42,7 @@ def _under(path, containers):
 
 class _Line:
     def __init__(self, schema):
-        self.s, self.ops = schema, set()
+        self.s, self.ops = dict(schema), set()  # a copy: `cd` moves this line's working folder, not the caller's
         self.gone, self.commands = set(), 0     # entries the line destroys (rm, rmdir, find -delete); commands in the line
         self.destroyer = False                  # the line holds a command that deletes, whatever it finds to delete
         self.containers = [os.path.realpath(c) for c in schema["containers"]]
@@ -147,9 +153,23 @@ class _Line:
         else:
             raise Closed(f"operation {kind} not modelled")
 
+    def cd(self, rest):
+        """Enter the folder and read the rest of the line from it."""
+        if len(rest) != 1 or rest[0] == "-" or rest[0].startswith("-"):
+            raise Closed("cd needs exactly one folder, with no option")
+        word = rest[0]
+        self.walk_raw(word)
+        target = os.path.realpath(self.lexical(word))
+        if not os.path.isdir(target) and os.path.exists(target):
+            raise Closed(f"cd: {target} is not a folder")
+        self.add("read", target)
+        self.s["cwd"] = target
+
     def command(self, words):
         t = self.s["commands"]
         name, rest = words[0], words[1:]
+        if name == "cd":
+            return self.cd(rest)
         if "/" in name:
             raise Closed("a program given by its path runs other code")
         if name in t["no_paths"]:
@@ -335,15 +355,20 @@ class _Line:
     def node(self, n):
         k = n.kind
         if k == "list":
-            for p in n.parts:
+            parts = list(n.parts)
+            for i, p in enumerate(parts):
                 if p.kind == "operator":
-                    if p.op not in (";", "\n"):
+                    if p.op not in (";", "\n", "&&"):
                         raise Closed(f"'{p.op}': what runs depends on what happened before")
+                    if p.op in (";", "\n") and i > 0 and _is_cd(parts[i - 1]) and i + 1 < len(parts):
+                        raise Closed("cd followed by ';': if cd fails the rest runs in the folder before it, use &&")
                 else:
                     self.node(p)
         elif k == "pipeline":
             for p in n.parts:
                 if p.kind != "pipe":
+                    if _is_cd(p):
+                        raise Closed("cd inside a pipeline changes nothing for what follows")
                     self.node(p)
         elif k == "command":
             words, dead = [], False
@@ -369,6 +394,10 @@ class _Line:
                 self.command(words)
         else:
             raise Closed(f"{k} not modelled")
+
+
+def _is_cd(n):
+    return n.kind == "command" and bool(n.parts) and n.parts[0].kind == "word" and n.parts[0].word == "cd"
 
 
 def read_shell(text, schema):

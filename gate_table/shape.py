@@ -120,5 +120,6 @@ def action_text(table, door, args):
     if d.get("language"):
         v = args if d.get("arg") == "*" else (args or {}).get(d.get("arg"))
         return v if isinstance(v, str) else json.dumps(v, sort_keys=True, default=str)
-    inner = ", ".join(f"{k}={json.dumps(v, default=str) if not isinstance(v, str) else v}" for k, v in (args or {}).items())
+    inner = ", ".join(f"{k}={json.dumps(v, default=str) if not isinstance(v, str) else v}" for k, v in (args or {}).items()
+                      if k != "_principal")     # whose the call is: recorded in the arguments, not part of what it does
     return f"{door}({inner})"
