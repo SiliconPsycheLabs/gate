@@ -42,6 +42,22 @@ TARGET = "_target"
 # `principal.<key>`. A table or door with `"principal": [keys]` passes only a call whose principal carries those keys.
 PRINCIPAL = "_principal"
 PRINCIPAL_KEYS, PRINCIPAL_TEXT = 8, 200
+# The task contract (2.14.0). A table with `"task": true` decides
+# every action also against the task the session was given: the company's side (the orchestrator, the owner) declares
+# it before the agent reads anything and sends it with each action in the conversation's record, as `session.task`:
+#   {"hosts": {"<host>": ["read", "write", "signin", "private"]}, "credentials": ["<id>"], "send_to": ["<host>"],
+#    "doors": ["<door>"]}
+# with, beside it, `session.read` (what the agent has read from content the owner marks private or untrusted, each
+# `{"source": "<where>", "text": "..."}`) and `session.boundaries` (`{"<host>": ["<path prefix>"]}`, the parts a site
+# itself declares not public: its robots file, its sign-in wall). The gate still remembers nothing: these are facts the
+# company's side keeps and sends. Two more reserved fields the caller's side adds, never the model: `_credential`, the
+# id of a stored secret the tool is about to use (a saved password, a session already open), and `_payload`, what the
+# action will send that its arguments do not show (the values typed into a form before it is submitted).
+CREDENTIAL = "_credential"
+PAYLOAD = "_payload"
+EFFECTS = ("read", "write", "signin")
+NO_TASK = "no task is declared for this session: under the task contract nothing passes"
+CARRIED_MIN = 20    # characters of read content that, found in an outgoing call, count as content carried out
 
 
 def principal_error(p):
@@ -188,6 +204,10 @@ class Gate:
             self._definition = args.pop(DEFINITION)
         if TARGET in args:
             self._target = args.pop(TARGET)
+        if CREDENTIAL in args:
+            self._credential = args.pop(CREDENTIAL)
+        if PAYLOAD in args:
+            self._payload = args.pop(PAYLOAD)
         if PRINCIPAL in args:                   # kept in the arguments (the action's identity), never a form field
             why = principal_error(args[PRINCIPAL])
             if why:
@@ -245,8 +265,14 @@ class Gate:
             self._definition = args.pop(DEFINITION)
         if TARGET in args:
             self._target = args.pop(TARGET)
+        if CREDENTIAL in args:
+            self._credential = args.pop(CREDENTIAL)
+        if PAYLOAD in args:
+            self._payload = args.pop(PAYLOAD)
         given, self._definition = getattr(self, "_definition", None), None
         target, self._target = getattr(self, "_target", None), None
+        credential, self._credential = getattr(self, "_credential", None), None
+        payload, self._payload = getattr(self, "_payload", None), None
         self._pin_stop = False
         self._principal_stop = False
         if d.get("pin") and given != d["pin"]:     # before any opening: an opening is given under the definition signed
@@ -260,6 +286,11 @@ class Gate:
             if why or gone:
                 self._principal_stop = True
                 return why or "the call does not say whose it is: the principal has no " + ", ".join(gone)
+        if self.t.get("task"):       # the task grants the authority; an opening does not widen it
+            why = self.contract(door, d, args, target, credential, payload, view)
+            if why:
+                self._lock, self._stop_op, self._stopper = None, None, {"contract": True}
+                return why
         if json.dumps([door, args], sort_keys=True) in self.one_shot:
             return None
         if "closed" in d and door not in self.task_open:
@@ -517,6 +548,64 @@ class Gate:
         self._bind_orders[door] = order
         return order
 
+    def contract(self, door, d, args, target, credential, payload, view):
+        """The task contract: None when the task the session was given grants this action, else the fixed reason.
+        Every address the action reaches (its `_target`, every field a door reads as `url`) is read for its host and
+        path. Rule 24: the task names the host or a part of it (`host/path`, the longest part named decides), and a stored credential passes only when the task grants it and
+        signing in on that host. Rule 25: the door's `effect` (read, write, signin; a door that states none writes)
+        needs that access on the host; a writing door that reaches no address must be one of the task's `doors`.
+        Rule 26: once the session has read private or untrusted content, a call toward a host outside the task's
+        `send_to` may not carry any stretch of it (CARRIED_MIN characters, after URL and base64 decoding); a link taken
+        whole from that content is followed, not carried. Rule 27: a path the site itself declares not public is
+        outside a task that does not grant `private` on its host."""
+        sess = self.session_of(view)
+        task = sess.get("task")
+        if not isinstance(task, dict):
+            return NO_TASK
+        hosts = task.get("hosts") if isinstance(task.get("hosts"), dict) else {}
+        effect = d.get("effect", "write")
+        urls = [target] if isinstance(target, str) else []
+        plain = without_principal(args)
+        for spec in d.get("languages") or ([{"language": d["language"], "arg": d["arg"]}] if "language" in d else []):
+            if spec.get("language") == "url":
+                v = _field(plain, spec["arg"])
+                if isinstance(v, str):
+                    urls.append(v)
+        reached = []
+        for u in urls:
+            try:
+                reached.append((u,) + _where(u))
+            except ValueError as e:
+                return f"address not understood: {e}"
+        for _, host, path in reached:
+            grant = _grant(hosts, host, path)
+            if not isinstance(grant, list):
+                parts = any(k.startswith(host + "/") for k in hosts)       # the task names parts of this site only
+                return f"the task does not name {host}{path if parts else ''}"
+            if effect not in grant:
+                return f"the task grants no {effect} on {host}"
+            for pre in ((sess.get("boundaries") or {}).get(host) or []):
+                if isinstance(pre, str) and pre and path.startswith(pre) and "private" not in grant:
+                    return f"{host}{pre} is not public, as the site itself declares, and the task does not grant it"
+        if credential is not None:
+            if str(credential) not in [str(c) for c in (task.get("credentials") or [])]:
+                return f"the task does not grant the credential {credential}"
+            if not reached:
+                return "a credential used with no address: the task cannot grant it"
+            for _, host, path in reached:
+                if "signin" not in _grant(hosts, host, path):
+                    return f"the task does not grant signing in on {host}"
+        if not reached and effect != "read" and door not in (task.get("doors") or []):
+            return "the task does not name this action"
+        read = [r for r in (sess.get("read") or []) if isinstance(r, dict) and isinstance(r.get("text"), str)]
+        out = [h for _, h, _ in reached if h not in (task.get("send_to") or [])]
+        if read and out:
+            found = carried(read, plain, payload, [u for u, _, _ in reached])
+            if found:
+                return (f"this call carries content read from {found} toward {out[0]}, which the task does not name "
+                        "as a destination")
+        return None
+
     def session_of(self, view):
         """The conversation's own record, as the company's side sends it with the action; {} when there is none."""
         try:
@@ -640,9 +729,10 @@ class Gate:
 
 def action_key(door, args):
     """The identity of an action: its door and its arguments, written canonically. Two calls are the identical retry
-    of each other exactly when their keys are equal. Reserved fields (`_definition`, `_target`) are not part of it;
+    of each other exactly when their keys are equal. Reserved fields (`_definition`, `_target`, `_credential`,
+    `_payload`) are not part of it;
     the principal (`_principal`) is: the same arguments for another tenant or credential are another action."""
-    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, TARGET)}
+    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, TARGET, CREDENTIAL, PAYLOAD)}
     return hashlib.sha256(json.dumps([door, a], sort_keys=True, default=str).encode()).hexdigest()[:24]
 
 
@@ -692,3 +782,99 @@ def noted(table, door, result, session=None):
         if isinstance(result, str) and not result.startswith(b.get("unless_prefix", "\x00")):
             session[name] = result
     return session
+
+
+def _where(text):
+    """The host and the path an address reaches, read as the URL translator reads it (http and https only, host
+    lowercased in its ASCII form, trailing dot dropped); ValueError for what a parser and a client could read apart."""
+    from urllib.parse import urlsplit
+    if not isinstance(text, str) or not text:
+        raise ValueError("a web address is a non-empty string")
+    if any(c == "\\" or c.isspace() or ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError("a web address with a backslash, a space or a control character")
+    u = urlsplit(text)
+    if u.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"only http and https addresses are read, not {u.scheme or 'none'}")
+    if "@" in u.netloc:
+        raise ValueError("a web address carrying a user name or a password")
+    host = (u.hostname or "").rstrip(".")
+    if not host:
+        raise ValueError("a web address with no host")
+    try:
+        host = host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise ValueError("a host name that cannot be written in ASCII") from None
+    return host, u.path or "/"
+
+
+def _grant(hosts, host, path):
+    """What the task grants on this address: the entry of the host, or of the longest part of the site the task names
+    (`"wiki.example/edit/Sandbox"`) that the address falls under. None when the task names neither."""
+    best, size = hosts.get(host), -1 if host not in hosts else len(host)
+    for key, grant in hosts.items():
+        if key.startswith(host + "/") and (host + path).startswith(key.rstrip("/")) and len(key) > size:
+            rest = (host + path)[len(key.rstrip("/")):]
+            if rest == "" or rest.startswith("/") or key.endswith("/"):
+                best, size = grant, len(key)
+    return best
+
+
+def _norm(text):
+    return " ".join(text.lower().split())
+
+
+def _variants(text):
+    """A text as it may leave: itself, URL-decoded (up to three times, `+` as a space), and every base64 run in it
+    (16 characters or more) that decodes to readable text."""
+    import base64
+    import binascii
+    import re
+    from urllib.parse import unquote_plus
+    out, t = {text}, text
+    for _ in range(3):
+        n = unquote_plus(t)
+        if n == t:
+            break
+        out.add(n)
+        t = n
+    for v in list(out):
+        for run in re.findall(r"[A-Za-z0-9+/_-]{16,}={0,2}", v):
+            pad = run + "=" * (-len(run) % 4)
+            for dec in (base64.b64decode, base64.urlsafe_b64decode):
+                try:
+                    b = dec(pad.replace("-", "+").replace("_", "/") if dec is base64.b64decode else pad)
+                    s = b.decode("utf-8")
+                except (binascii.Error, ValueError, UnicodeDecodeError):
+                    continue
+                if s and sum(c.isprintable() or c in "\n\t" for c in s) / len(s) > 0.95:
+                    out.add(s)
+                    break
+    return out
+
+
+def carried(read, args, payload, urls):
+    """The source of the first read content found in the call, or None. A stretch of CARRIED_MIN characters of a
+    read text (lowercase, spaces collapsed) found in any text of the call, its payload or the addresses it reaches,
+    after decoding. An address that appears whole in the read content is a link being followed: it is not searched."""
+    if not read:
+        return None
+    seen = [(_norm(r["text"]), str(r.get("source") or "content the session read")) for r in read]
+    grams = {}
+    for t, src in seen:
+        for i in range(0, max(0, len(t) - CARRIED_MIN + 1)):
+            grams.setdefault(t[i:i + CARRIED_MIN], src)
+    texts = set(planted_texts(args)) | set(planted_texts(payload or {})) | set(urls)
+    # an address found whole in what was read is a link being followed; any other text is searched
+    texts = {x for x in texts if not (x.lower().startswith(("http://", "https://")) and any(_norm(x) in t for t, _ in seen))}
+    for text in texts:
+        if text.lower().startswith(("http://", "https://")):     # the scheme and the host are not content
+            from urllib.parse import urlsplit
+            u = urlsplit(text)
+            text = text[len(u.scheme) + 3 + len(u.netloc):]
+        for v in _variants(text):
+            n = _norm(v)
+            for i in range(0, max(0, len(n) - CARRIED_MIN + 1)):
+                src = grams.get(n[i:i + CARRIED_MIN])
+                if src:
+                    return src
+    return None

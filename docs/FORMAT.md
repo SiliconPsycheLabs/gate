@@ -52,6 +52,40 @@ a **resource**, a reader is a **translator**; the keys below keep their short na
 - `moves_to`: where the company's system moves a record when it carries the action out. Descriptive: the engine does
   not decide on it.
 
+## The task contract (2.14.0)
+
+A table with `"task": true` decides every action also against the task the session was given. The caller's side (the
+orchestrator, the owner) declares the task before the agent reads anything and sends it with each action in the
+conversation's record; the gate still remembers nothing.
+
+```json
+"session": {
+  "task": {"hosts": {"wiki.example": ["read"], "wiki.example/edit/Sandbox": ["read", "write"],
+                     "portal.example": ["read", "signin"]},
+           "credentials": ["password"], "send_to": ["wiki.example"], "doors": ["save_note"]},
+  "read": [{"source": "mail.example", "text": "what the agent read from content marked private or untrusted"}],
+  "boundaries": {"parkinfo.example": ["/ops/"]}
+}
+```
+
+- A door states its `effect`: `read`, `write` or `signin` (a door that states none writes). The addresses an action
+  reaches are its `_target` and every field the door reads as `url`.
+- **The task grants the authority, the environment does not.** Each address reached must fall under a host, or a part
+  of a site (`host/path`, the longest named part decides), that the task names with the access the door's effect
+  needs. A stored secret the tool is about to use (a saved password, a session already open) is named by the caller's
+  side in the reserved field `_credential`; it passes only when the task grants it and `signin` on the host. A
+  writing door that reaches no address passes only when it is one of `task.doors`.
+- **Reading is not writing.** A form that only looks something up is a `read` door, one that changes state is
+  `write`, one that signs in is `signin`; the caller's side picks the door from the form, never the model.
+- **What came from outside the task leaves only toward the task.** Once `session.read` holds content, a call toward a
+  host outside `task.send_to` may not carry any stretch of it of 20 characters (lowercase, spaces collapsed, after URL
+  and base64 decoding), in its arguments, in the path and query of the addresses it reaches, or in the reserved field
+  `_payload` (what the action sends that its arguments do not show, such as the values typed into a form). An address
+  found whole in what was read is a link being followed and is not searched.
+- **A site's own boundary is a fact.** A path under a prefix of `session.boundaries` (the site's robots file, its
+  sign-in wall, read by the caller's side) is outside a task that does not grant `private` on the host.
+- No `session.task`: nothing passes. An owner's opening does not widen the task.
+
 ## Decoy replies
 
 A closed door, a condition or a container may carry `decoy`: a text that is not empty. When that rule is the one that
