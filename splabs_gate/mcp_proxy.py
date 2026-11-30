@@ -14,16 +14,32 @@ In an MCP client's configuration, the server's command becomes `python` with the
 The table's tools are the server's tools, their arguments under `arguments` (the console compiles a table from the
 server's `tools/list`; `python -m splabs_gate.mcp_proxy --list-tools -- <server command>` prints it). Stdio framing:
 one JSON-RPC message per line.
+
+The proxy reads the server's answers to `tools/list` as they pass and sends, with each call, the digest of the
+definition of the called tool (`_definition`, see `definition_digest`). A table compiled with pins passes a call only
+when that digest is the one it was signed with, so a tool whose description or schema changed after approval is
+stopped until a person signs the table again; a table without pins ignores the field. With `--server-name N`, calls
+are decided as `N/<tool>`, for a table that holds the tools of several servers.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
 import threading
 
 from .client import Gate
+
+# The same function is in the table compiler (`mcp_table.py`); tests keep the two equal.
+DEFINITION_KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+
+
+def definition_digest(tool: dict) -> str:
+    """The digest of one tool as the server declares it in `tools/list`: 32 hex characters."""
+    canon = {k: tool[k] for k in DEFINITION_KEYS if k in tool}
+    return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()[:32]
 
 
 def _write(stream, lock, msg) -> None:
@@ -34,8 +50,10 @@ def _write(stream, lock, msg) -> None:
 
 
 class Proxy:
-    def __init__(self, gate: Gate, server_cmd: list[str], client_in=None, client_out=None):
+    def __init__(self, gate: Gate, server_cmd: list[str], client_in=None, client_out=None, server_name: str = ""):
         self.gate = gate
+        self.server_name = server_name
+        self.definitions = {}               # tool name -> digest of its definition, from the server's last tools/list
         self.server = subprocess.Popen(server_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.cin = client_in or sys.stdin.buffer
         self.cout = client_out or sys.stdout.buffer
@@ -53,7 +71,11 @@ class Proxy:
                 continue
             if isinstance(msg, dict) and msg.get("method") == "tools/call" and "id" in msg:
                 p = msg.get("params") or {}
-                d = self.gate.decide(str(p.get("name", "")), {"arguments": p.get("arguments") or {}})
+                name = str(p.get("name", ""))
+                args = {"arguments": p.get("arguments") or {}}
+                if name in self.definitions:
+                    args["_definition"] = self.definitions[name]
+                d = self.gate.decide(f"{self.server_name}/{name}" if self.server_name else name, args)
                 if not d.passes:
                     _write(self.cout, self.out_lock, {"jsonrpc": "2.0", "id": msg["id"], "result": {
                         "content": [{"type": "text", "text": d.message()}], "isError": True}})
@@ -71,6 +93,11 @@ class Proxy:
                     self.cout.write(line)
                     self.cout.flush()
                 continue
+            tools = (msg.get("result") or {}).get("tools") if isinstance(msg, dict) and isinstance(msg.get("result"), dict) else None
+            if isinstance(tools, list):     # an answer to tools/list: what the agent will call from now on
+                for t in tools:
+                    if isinstance(t, dict) and isinstance(t.get("name"), str):
+                        self.definitions[t["name"]] = definition_digest(t)
             if isinstance(msg, dict) and "id" in msg and ("result" in msg or "error" in msg):
                 d = self.waiting.pop(json.dumps(msg["id"]), None)
                 if d is not None:
@@ -122,12 +149,13 @@ def main(argv=None) -> int:
     ap.add_argument("--table")
     ap.add_argument("--session")
     ap.add_argument("--agent", default="mcp-agent")
+    ap.add_argument("--server-name", default="", help="decide calls as <name>/<tool> (a table compiled with server=name)")
     ap.add_argument("--list-tools", action="store_true")
     a = ap.parse_args(argv[:i])
     if a.list_tools:
         print(json.dumps(list_tools(argv[i + 1:]), indent=1))
         return 0
-    return Proxy(Gate(table=a.table, session=a.session, agent=a.agent), argv[i + 1:]).run()
+    return Proxy(Gate(table=a.table, session=a.session, agent=a.agent), argv[i + 1:], server_name=a.server_name).run()
 
 
 if __name__ == "__main__":

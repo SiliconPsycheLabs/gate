@@ -18,7 +18,7 @@ Deterministic: the same table, state, action and reads give the same record. No 
 """
 import json
 
-from .engine import Gate
+from .engine import DEFINITION, PRINCIPAL, TARGET, Gate
 from .shape import action_text, form_text, primary, shape_key, shape_of, _pattern_of
 
 _ALL_MAX = 64_000          # a whole collection read by an expression is kept up to this many characters of JSON
@@ -304,6 +304,10 @@ class RecordingGate(Gate):
         """The rule that decided, named from the table. A door or a condition may carry its own `rule` id."""
         if why is None:
             return "opening" if opening == "once" else (d.get("rule") or door)
+        if getattr(self, "_pin_stop", False):
+            return f"{door}:definition"
+        if getattr(self, "_principal_stop", False):
+            return f"{door}:principal"
         if "closed" in d and door not in self.task_open:
             return d.get("rule") or f"{door}:closed"
         if self._unread:
@@ -365,7 +369,8 @@ class RecordingGate(Gate):
                     rec["opening"], rec["opened_by"] = "", ""
                     self._read_all(door, d, args, reads)
                 self._last = (door, args)
-        shape = shape_of(self.t, door, asked, self._ops, self._unread, self.matchers)
+        plain = {k: v for k, v in asked.items() if k not in (DEFINITION, TARGET, PRINCIPAL)} if isinstance(asked, dict) else asked
+        shape = shape_of(self.t, door, plain, self._ops, self._unread, self.matchers)   # reserved fields are not fields of the form
         op, container = primary(shape, self.t)
         if self._ops is not None:
             reads.log["ops"] = sorted(([k, n, p] for k, n, p in self._ops), key=_k)

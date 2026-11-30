@@ -6,6 +6,10 @@ Settings, each also a keyword of `Gate(...)`:
   GATE_TABLE    the rules table the agent works under
   GATE_SESSION  one name for every action of one task (default: one per process)
   GATE_AGENT    the agent's name, as it appears on the tape
+  GATE_PRINCIPAL whose the calls are, as JSON: {"tenant": "acme", "credential": "crm-ro"} (optional, gate 2.13.0)
+The principal is set here, by the company's side, never by the model: a `_principal` field inside a tool call's
+arguments is dropped and this one is sent in its place, so an agent cannot swap the tenant or the credential it acts
+for. The gate makes it part of the action: an opening given for one principal does not pass for another.
 If the gate cannot be reached the action does not pass (`fail_closed=True`, the default): an agent never acts
 without an answer.
 """
@@ -21,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 BASE = "/api/gate/table/v1/manager"
+PRINCIPAL = "_principal"    # whose the call is: set by the company's side, never by the model (gate 2.13.0)
 
 
 class GateUnreachable(RuntimeError):
@@ -64,19 +69,30 @@ def _urllib_transport(url: str, token: str, timeout: float):
 class Gate:
     def __init__(self, table: Optional[str] = None, session: Optional[str] = None, agent: Optional[str] = None,
                  url: Optional[str] = None, token: Optional[str] = None, timeout: float = 10.0,
-                 fail_closed: bool = True, transport: Optional[Callable[[str, dict], tuple[int, Any]]] = None):
+                 fail_closed: bool = True, transport: Optional[Callable[[str, dict], tuple[int, Any]]] = None,
+                 principal: Optional[dict] = None):
         self.table = table or os.environ.get("GATE_TABLE", "")
         if not self.table:
             raise ValueError("name the rules table: Gate(table=...) or GATE_TABLE")
         self.session = session or os.environ.get("GATE_SESSION") or f"s-{uuid.uuid4().hex[:12]}"
         self.agent = agent or os.environ.get("GATE_AGENT", "agent")
         self.fail_closed = fail_closed
+        env = os.environ.get("GATE_PRINCIPAL")
+        self.principal = dict(principal) if principal is not None else (json.loads(env) if env else None)
+        if self.principal is not None and not (isinstance(self.principal, dict) and self.principal and all(
+                isinstance(k, str) and isinstance(v, str) and v for k, v in self.principal.items())):
+            raise ValueError("the principal is an object of texts: {\"tenant\": \"acme\", \"credential\": \"crm-ro\"}")
         self._send = transport or _urllib_transport(url or os.environ.get("GATE_URL", "https://splabs.io"),
                                                     token or os.environ.get("GATE_TOKEN", ""), timeout)
 
-    def decide(self, tool: str, args: dict) -> Decision:
-        """One action, before it runs."""
-        body = {"table": self.table, "session": self.session, "agent": self.agent, "tool": tool, "args": args or {}}
+    def decide(self, tool: str, args: dict, principal: Optional[dict] = None) -> Decision:
+        """One action, before it runs. `principal` overrides the gate's own for this call (a harness that serves
+        several tenants sets it per call); the model's arguments never carry it."""
+        args = {k: v for k, v in (args or {}).items() if k != PRINCIPAL}
+        who = principal if principal is not None else self.principal
+        if who:
+            args[PRINCIPAL] = dict(who)
+        body = {"table": self.table, "session": self.session, "agent": self.agent, "tool": tool, "args": args}
         try:
             status, r = self._send(f"{BASE}/decide", body)
         except GateUnreachable as e:

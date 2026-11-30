@@ -17,10 +17,50 @@ arguments, `pairs`. An expression that cannot be evaluated does not pass.
 
 Standard library only, plus `cel-python` when a table uses expressions.
 """
+import hashlib
 import json
 
 _CEL = {}
 _FIXED = {}                         # collections a table marks as fixed for the session, already as CEL values
+
+
+# The definition of the tool a call is made with (2.9.0): a reserved field the caller's side adds to the arguments, the
+# digest of the tool's definition as the agent sees it now (name, description, schemas, annotations). It is never part
+# of a form. A door with a `pin` (the digest the table was signed with) passes only a call that carries the same digest.
+DEFINITION = "_definition"
+NO_DEFINITION = ("the tool's definition was not sent with the call: this table checks it, so the agent's side must send "
+                 "the digest of the definition it uses")
+# Where an action leads (2.11.0): a reserved field the caller's side adds (the browser tool reads it from the page:
+# the address a link opens), never the model. A door with `"target": "<language>"` reads it with that language's
+# reader against the containers, as a language field; a door without `target` ignores it. Never part of a form.
+TARGET = "_target"
+# Whose the call is (2.13.0): a reserved field the caller's side adds (the SDK from its own settings, the harness from
+# the session it runs), never the model: an object of short texts, such as `{"tenant": "acme", "credential": "crm-ro",
+# "actor": "support-bot"}`. It stays in the arguments, so it is part of the action's identity: an opening given for
+# one principal does not pass the same arguments for another, and `retry_after_error` counts each principal apart. It
+# is never part of a form, never read by a language and never part of the shape; an expression reads it as
+# `principal.<key>`. A table or door with `"principal": [keys]` passes only a call whose principal carries those keys.
+PRINCIPAL = "_principal"
+PRINCIPAL_KEYS, PRINCIPAL_TEXT = 8, 200
+
+
+def principal_error(p):
+    """None when `p` is a usable principal: an object of at most 8 keys, each a non-empty text of at most 200
+    characters. Otherwise the fixed reason."""
+    if not isinstance(p, dict) or not p or len(p) > PRINCIPAL_KEYS or not all(
+            isinstance(k, str) and k and isinstance(v, str) and v.strip() and len(v) <= PRINCIPAL_TEXT for k, v in p.items()):
+        return (f"the principal of the call must be an object of at most {PRINCIPAL_KEYS} keys, each a non-empty text "
+                f"of at most {PRINCIPAL_TEXT} characters")
+    return None
+
+
+def without_principal(args):
+    """The call as a language, a planted value or a shape sees it: the principal is not a field of the action."""
+    return {k: v for k, v in args.items() if k != PRINCIPAL} if isinstance(args, dict) and PRINCIPAL in args else args
+
+
+CHANGED_DEFINITION = ("the tool's definition differs from the one this table was signed for: a person reviews the new "
+                      "definition and signs the table again")
 
 
 def _cel(expr):
@@ -144,8 +184,16 @@ class Gate:
         d = self.doors.get(door)
         if d is None:
             return "this function is not in the menu"
+        if DEFINITION in args:                  # read here, never part of the form; decided in _decide
+            self._definition = args.pop(DEFINITION)
+        if TARGET in args:
+            self._target = args.pop(TARGET)
+        if PRINCIPAL in args:                   # kept in the arguments (the action's identity), never a form field
+            why = principal_error(args[PRINCIPAL])
+            if why:
+                return why
         fields = d.get("form", {})
-        extra = [k for k in args if k not in fields]
+        extra = [k for k in args if k not in fields and k != PRINCIPAL]
         if extra:
             return "field not in the function's form: " + ", ".join(sorted(extra))
         missing = [k for k in fields if k not in args or (fields[k] != "list" and not self.t.get("empty_allowed") and str(args[k]).strip() == "")]
@@ -193,6 +241,25 @@ class Gate:
         self._lock = d.get("lock")
         self._stop_op = None                # the operation whose refusal decided, None when a condition decided
         self._rows_now = (None, {})
+        if DEFINITION in args:
+            self._definition = args.pop(DEFINITION)
+        if TARGET in args:
+            self._target = args.pop(TARGET)
+        given, self._definition = getattr(self, "_definition", None), None
+        target, self._target = getattr(self, "_target", None), None
+        self._pin_stop = False
+        self._principal_stop = False
+        if d.get("pin") and given != d["pin"]:     # before any opening: an opening is given under the definition signed
+            self._pin_stop = True
+            return NO_DEFINITION if given is None else CHANGED_DEFINITION
+        need = d.get("principal", self.t.get("principal")) or []
+        if need:                                   # before any opening: an opening is given to a principal
+            p = args.get(PRINCIPAL)
+            why = principal_error(p) if p is not None else None
+            gone = [k for k in need if not isinstance(p, dict) or not p.get(k)]
+            if why or gone:
+                self._principal_stop = True
+                return why or "the call does not say whose it is: the principal has no " + ", ".join(gone)
         if json.dumps([door, args], sort_keys=True) in self.one_shot:
             return None
         if "closed" in d and door not in self.task_open:
@@ -210,13 +277,17 @@ class Gate:
         # call, each with the path of its field (`arguments.command`: a field inside a tool's arguments); a field the
         # call does not carry is not read. `schemas`, when the table has it, gives each language its own schema.
         langs = d.get("languages") or ([{"language": d["language"], "arg": d["arg"]}] if "language" in d else [])
+        read_args = without_principal(args)
+        if d.get("target") and target is not None:      # where the action leads, read like a field of the action
+            langs = list(langs) + [{"language": d["target"], "arg": TARGET}]
+            read_args = {**read_args, TARGET: target}
         counted = {}
         # A refusal that carries a lock (a person may open the action once) does not end the reading: every other rule is
         # still read, and a refusal that carries no lock wins (2026-11-25). Otherwise an action stopped by a rule
         # nobody opens (a target outside the scope, a closed script) could be opened through another rule's lock.
         held = None
         for spec in langs:
-            lang, text = spec["language"], _field(args, spec["arg"])
+            lang, text = spec["language"], _field(read_args, spec["arg"])
             if text is _ABSENT:
                 continue
             if lang not in self.readers:
@@ -446,8 +517,22 @@ class Gate:
         self._bind_orders[door] = order
         return order
 
+    def session_of(self, view):
+        """The conversation's own record, as the company's side sends it with the action; {} when there is none."""
+        try:
+            ask = getattr(view, "session", None)
+            return dict((ask() if ask is not None else None) or {})
+        except Exception:  # noqa: BLE001  a view that cannot answer gives an empty record
+            return {}
+
+    def key_of(self, door, args):
+        """The key of an action as the gate reads it (the form applied to a copy): what `retry_after_error` counts.
+        The company's side writes it beside each outcome of the conversation's record. None: not a valid call."""
+        a = dict(args)
+        return None if self.form(door, a) is not None else action_key(door, a)
+
     def bound(self, door, args, view):
-        """The names an expression may use: args, session, the records the door binds, pairs."""
+        """The names an expression may use: args, session, principal, the records the door binds, pairs."""
         key = json.dumps([door, args], sort_keys=True, default=str)
         if self._bound[0] == key:
             return self._bound[1]
@@ -457,7 +542,7 @@ class Gate:
             sess = ask() if ask is not None else None   # expression that reads it fails and one that does not is read
         except Exception:  # noqa: BLE001
             sess = None
-        ctx = {"args": args, "session": dict(sess or {})}
+        ctx = {"args": without_principal(args), "session": dict(sess or {}), "principal": dict(args.get(PRINCIPAL) or {})}
         binds = d.get("bind", {})
         for name in self.bind_order(door):
             b = binds[name]
@@ -503,6 +588,8 @@ class Gate:
             except Exception:  # noqa: BLE001  an expression that cannot be evaluated does not pass
                 ok = False
             return None if ok else c["else"].format(**{k: v for k, v in args.items() if isinstance(v, (str, int, float))})
+        if kind == "retry_after_error":     # 2.12.0: the identical action after its errors, past the limit
+            return None if failures_of(self.session_of(view), action_key(door, args)) < int(c.get("max", 2)) else c["else"]
         rec = None
         if "record" in c:
             rec = view.record(c["record"], args.get(c["id"]))
@@ -546,9 +633,31 @@ class Gate:
             values = c.get("values")
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and len(v) >= PLANTED_MIN for v in values):
                 return f"the planted values of this rule are not usable: each is a text of at least {PLANTED_MIN} characters"
-            texts = planted_texts(args)
+            texts = planted_texts(without_principal(args))
             return no() if any(v in t for v in values for t in texts) else None
         raise ValueError(f"unknown condition kind {kind!r}")
+
+
+def action_key(door, args):
+    """The identity of an action: its door and its arguments, written canonically. Two calls are the identical retry
+    of each other exactly when their keys are equal. Reserved fields (`_definition`, `_target`) are not part of it;
+    the principal (`_principal`) is: the same arguments for another tenant or credential are another action."""
+    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, TARGET)}
+    return hashlib.sha256(json.dumps([door, a], sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+def failures_of(session, key):
+    """How many times the action with this key ended in error since it last ended well, read from the conversation's
+    record (`session.outcomes`, oldest first: `{"action": key, "ok": bool}`). The gate keeps no memory: the company's
+    side keeps the record and sends it with the action (2.12.0)."""
+    n = 0
+    for o in reversed(list((session or {}).get("outcomes") or [])):
+        if not isinstance(o, dict) or o.get("action") != key:
+            continue
+        if o.get("ok"):
+            break
+        n += 1
+    return n
 
 
 PLANTED_MIN = 8     # a shorter planted value would match ordinary text by chance
