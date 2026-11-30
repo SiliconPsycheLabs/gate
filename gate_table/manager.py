@@ -23,13 +23,13 @@ company system that does not answer, each ends in "does not pass" with its own f
 """
 import importlib
 
-from .engine import PRINCIPAL
+from .engine import CREDENTIAL, DEFINITION, PAYLOAD, PRINCIPAL, TARGET
 from .recorder import RecordingGate, SentView, matchers, restore, state_of
 from .shape import action_text, form_text, primary, shape_key, shape_of
 from .view import Guarded
 
 DOWN = "the company's system did not answer: the action does not pass"
-_READERS = (("sql", "reader_sql", "read_sql"), ("shell", "reader_shell", "read_shell"), ("redis", "reader_redis", "read_redis"),
+_READERS = (("mail", "reader_mail", "read_mail"), ("sql", "reader_sql", "read_sql"), ("shell", "reader_shell", "read_shell"), ("redis", "reader_redis", "read_redis"),
             ("s3", "reader_s3", "read_s3"), ("git", "reader_git", "read_git"), ("sudo", "reader_sudo", "read_sudo"),
             ("url", "reader_url", "read_url"), ("path_read", "reader_path", "read_path_read"),
             ("path_write", "reader_path", "read_path_write"), ("target", "reader_target", "read_target"),
@@ -116,8 +116,11 @@ def translate(translation, tool, args):
     agent already speaks the table's own names. An unsigned tie counts as no tie."""
     if translation is None:
         return tool, args, None
-    principal = {PRINCIPAL: args[PRINCIPAL]} if PRINCIPAL in args else {}     # set by the company's side, never translated
-    args = {k: v for k, v in args.items() if k != PRINCIPAL}
+    # set by the company's side, never translated: whose the call is, where it leads, the tool's definition, the stored
+    # credential it uses, what it will send (2.14.0)
+    reserved = {k: args[k] for k in (PRINCIPAL, TARGET, DEFINITION, CREDENTIAL, PAYLOAD) if k in args}
+    principal = reserved
+    args = {k: v for k, v in args.items() if k not in reserved}
     row = translation.get(tool)
     if row is None:
         return None, None, "this tool is not tied to a function of the table"

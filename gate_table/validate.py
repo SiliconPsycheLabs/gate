@@ -123,6 +123,8 @@ def problems(table):
             _condition(c, f"{name}, condition {i + 1}", d, table, out)
         if "principal" in d:
             _principal_keys(d["principal"], name, out)
+        if "effect" in d and d["effect"] not in ("read", "write", "signin"):
+            out.append(f"{name}: \"effect\" is read, write or signin: the access the task must grant on the host the door reaches")
         if isinstance(d.get("bind"), dict) and set(d["bind"]) & RESERVED_NAMES:
             out.append(f"{name}: a bound name is not one of {', '.join(sorted(RESERVED_NAMES))}: an expression reads those already")
         if isinstance(d.get("bind"), dict) and d["bind"]:
@@ -133,6 +135,8 @@ def problems(table):
                 out.append(f"{name}: {e}")
     if "principal" in table:
         _principal_keys(table["principal"], "principal", out)
+    if "task" in table and table["task"] is not True:
+        out.append("task: true, or no key: the task contract is on for the whole table or not at all")
     for block in ("counters", "switches"):              # the gate keeps no memory of a session
         if table.get(block):
             out.append(f"{block}: the gate keeps no {block[:-1] if block == 'counters' else 'switch'}. A count or a state a rule reads is a field of "
