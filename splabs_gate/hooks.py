@@ -34,7 +34,7 @@ import os
 import re
 import sys
 
-from .client import Decision, Gate
+from .client import Decision, Gate, loads_once
 
 PATH_OF = {"Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "Delete": "file_path",
            "NotebookEdit": "notebook_path", "Glob": "path", "Grep": "path", "LS": "path"}
@@ -77,7 +77,7 @@ def action(agent: str, ev: dict) -> tuple[str, str, dict]:
             ti = ev.get("tool_input")
             if isinstance(ti, str):
                 try:
-                    ti = json.loads(ti)
+                    ti = loads_once(ti)     # a key written twice: unparsed, so it does not pass
                 except ValueError:
                     ti = {"_unparsed": ti}
             return session, str(ev.get("tool_name", "")), {"arguments": ti or {}}

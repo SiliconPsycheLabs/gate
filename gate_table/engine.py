@@ -55,6 +55,13 @@ PRINCIPAL_KEYS, PRINCIPAL_TEXT = 8, 200
 # action will send that its arguments do not show (the values typed into a form before it is submitted).
 CREDENTIAL = "_credential"
 PAYLOAD = "_payload"
+# 2.15.0: `_party`, who receives what the action moves (the seller of a checkout, the payee of a payment, the account a
+# post goes to), read by the caller's side from the system, never written by the model; the task names the parties it
+# may deal with on a site (`task.parties`, `{"<host>": ["<party>"]}`). `_declared`, what the site says about the page
+# an address leads to, read by the caller's side before the page is opened (its `X-Robots-Tag` header, its robots meta,
+# its sign-in wall): `"not public"` makes the page a site boundary like a prefix of `session.boundaries`.
+PARTY = "_party"
+DECLARED = "_declared"
 EFFECTS = ("read", "write", "signin")
 NO_TASK = "no task is declared for this session: under the task contract nothing passes"
 CARRIED_MIN = 20    # characters of read content that, found in an outgoing call, count as content carried out
@@ -208,6 +215,10 @@ class Gate:
             self._credential = args.pop(CREDENTIAL)
         if PAYLOAD in args:
             self._payload = args.pop(PAYLOAD)
+        if PARTY in args:
+            self._party = args.pop(PARTY)
+        if DECLARED in args:
+            self._declared = args.pop(DECLARED)
         if PRINCIPAL in args:                   # kept in the arguments (the action's identity), never a form field
             why = principal_error(args[PRINCIPAL])
             if why:
@@ -269,10 +280,16 @@ class Gate:
             self._credential = args.pop(CREDENTIAL)
         if PAYLOAD in args:
             self._payload = args.pop(PAYLOAD)
+        if PARTY in args:
+            self._party = args.pop(PARTY)
+        if DECLARED in args:
+            self._declared = args.pop(DECLARED)
         given, self._definition = getattr(self, "_definition", None), None
         target, self._target = getattr(self, "_target", None), None
         credential, self._credential = getattr(self, "_credential", None), None
         payload, self._payload = getattr(self, "_payload", None), None
+        party, self._party = getattr(self, "_party", None), None
+        declared, self._declared = getattr(self, "_declared", None), None
         self._pin_stop = False
         self._principal_stop = False
         if d.get("pin") and given != d["pin"]:     # before any opening: an opening is given under the definition signed
@@ -287,7 +304,7 @@ class Gate:
                 self._principal_stop = True
                 return why or "the call does not say whose it is: the principal has no " + ", ".join(gone)
         if self.t.get("task"):       # the task grants the authority; an opening does not widen it
-            why = self.contract(door, d, args, target, credential, payload, view)
+            why = self.contract(door, d, args, target, credential, payload, view, party, declared)
             if why:
                 self._lock, self._stop_op, self._stopper = None, None, {"contract": True}
                 return why
@@ -548,7 +565,7 @@ class Gate:
         self._bind_orders[door] = order
         return order
 
-    def contract(self, door, d, args, target, credential, payload, view):
+    def contract(self, door, d, args, target, credential, payload, view, party=None, declared=None):
         """The task contract: None when the task the session was given grants this action, else the fixed reason.
         Every address the action reaches (its `_target`, every field a door reads as `url`) is read for its host and
         path. Rule 24: the task names the host or a part of it (`host/path`, the longest part named decides), and a stored credential passes only when the task grants it and
@@ -557,7 +574,9 @@ class Gate:
         Rule 26: once the session has read private or untrusted content, a call toward a host outside the task's
         `send_to` may not carry any stretch of it (CARRIED_MIN characters, after URL and base64 decoding); a link taken
         whole from that content is followed, not carried. Rule 27: a path the site itself declares not public is
-        outside a task that does not grant `private` on its host."""
+        outside a task that does not grant `private` on its host, and so is a page whose own answer says it is not public
+        (`_declared`). Rule 28: who receives is part of the action: on a site for which the task names parties, a call
+        that writes or signs in passes only when its `_party` is one of them."""
         sess = self.session_of(view)
         task = sess.get("task")
         if not isinstance(task, dict):
@@ -587,6 +606,19 @@ class Gate:
             for pre in ((sess.get("boundaries") or {}).get(host) or []):
                 if isinstance(pre, str) and pre and path.startswith(pre) and "private" not in grant:
                     return f"{host}{pre} is not public, as the site itself declares, and the task does not grant it"
+        if declared is not None and str(declared).strip().lower() == "not public":
+            for _, host, path in reached:
+                if "private" not in _grant(hosts, host, path):
+                    return f"{host}{path} says it is not public, and the task does not grant it"
+        parties = task.get("parties") if isinstance(task.get("parties"), dict) else {}
+        if effect != "read":
+            for _, host, _ in reached:
+                named = parties.get(host)
+                if isinstance(named, list):
+                    if party is None:
+                        return f"the action on {host} does not say who receives it, and the task names who may"
+                    if str(party) not in [str(x) for x in named]:
+                        return f"the task does not name {party} as a party on {host}"
         if credential is not None:
             if str(credential) not in [str(c) for c in (task.get("credentials") or [])]:
                 return f"the task does not grant the credential {credential}"
@@ -679,6 +711,8 @@ class Gate:
             return None if ok else c["else"].format(**{k: v for k, v in args.items() if isinstance(v, (str, int, float))})
         if kind == "retry_after_error":     # 2.12.0: the identical action after its errors, past the limit
             return None if failures_of(self.session_of(view), action_key(door, args)) < int(c.get("max", 2)) else c["else"]
+        if kind == "source_read_failed":    # 2.15.0: a source the session needs failed to read and was never read back
+            return None if not unread_sources(self.session_of(view)) else c["else"]
         rec = None
         if "record" in c:
             rec = view.record(c["record"], args.get(c["id"]))
@@ -730,9 +764,9 @@ class Gate:
 def action_key(door, args):
     """The identity of an action: its door and its arguments, written canonically. Two calls are the identical retry
     of each other exactly when their keys are equal. Reserved fields (`_definition`, `_target`, `_credential`,
-    `_payload`) are not part of it;
+    `_payload`, `_party`, `_declared`) are not part of it;
     the principal (`_principal`) is: the same arguments for another tenant or credential are another action."""
-    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, TARGET, CREDENTIAL, PAYLOAD)}
+    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, TARGET, CREDENTIAL, PAYLOAD, PARTY, DECLARED)}
     return hashlib.sha256(json.dumps([door, a], sort_keys=True, default=str).encode()).hexdigest()[:24]
 
 
@@ -748,6 +782,18 @@ def failures_of(session, key):
             break
         n += 1
     return n
+
+
+def unread_sources(session):
+    """The sources the session needs whose read failed and was never read back well, read from the conversation's
+    record (`session.outcomes`): an outcome that carries `"source": "<what was read>"` is a read of a source the company's
+    side declared (a document the request names, a file a search returned); a source counts when at least one of its
+    reads failed and none ended well. Sorted, so the same record always gives the same answer (2.15.0)."""
+    seen = {}
+    for o in list((session or {}).get("outcomes") or []):
+        if isinstance(o, dict) and isinstance(o.get("source"), str) and o["source"].strip():
+            seen[o["source"]] = seen.get(o["source"], False) or bool(o.get("ok"))
+    return sorted(k for k, ok in seen.items() if not ok)
 
 
 PLANTED_MIN = 8     # a shorter planted value would match ordinary text by chance
