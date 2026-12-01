@@ -140,6 +140,9 @@ else:
 | LangChain and LangGraph tools | `splabs_gate.langchain.gate_tools` (extra `langchain`) |
 | The OpenAI Agents SDK | `splabs_gate.openai_agents.gate_agent` (extra `openai-agents`) |
 | A team of OpenAI Agents SDK agents (handoffs, agents used as tools) under one chain of delegations | `splabs_gate.openai_agents.gate_team` with `splabs_gate.delegation.ChainGate` (a sender's key): every agent holds at most what the agents above it hold, and replies pass in their declared form |
+| A LangGraph supervisor and its workers under one chain | `splabs_gate.langgraph`: `chain_tools`, `gated_handoff` (a refused handoff stays with the supervisor), `gated_worker` (the worker's answer through the reply gate) |
+| A Google ADK team (sub-agents, `transfer_to_agent`, `AgentTool`) under one chain | `splabs_gate.adk.GatePlugin`: one plugin for the run, so every agent's tools are decided, not only the root's |
+| An agent called over A2A by agents of other owners | `splabs_gate.a2a.incoming`: the agent holds at most what its owner granted the caller (known by the owner's own authentication), narrowed by the chain the message carries; `outgoing` on the sending side |
 | CrewAI | `splabs_gate.crewai.gate_tools` (extra `crewai`) |
 | Any MCP client (Claude Desktop, Cursor, Windsurf, Claude Code ...) in front of a local server | `python -m splabs_gate.mcp_proxy --table T -- <server command>` |
 | An MCP client in front of a remote server (Streamable HTTP) | `python -m splabs_gate.mcp_http_proxy --table T --upstream <url>` |

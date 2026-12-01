@@ -52,3 +52,19 @@ def test_the_chain_gate_sends_the_record_on_the_senders_route_and_fails_closed()
         raise GateUnreachable("no route")
     assert not ChainGate(table="team", transport=down).decide(conv, "fetch", {}).passes
     assert ChainGate(table="team", transport=down).reply("helper", {})[0] is False
+
+
+# A2A: the receiving side's grant comes first; the chain the message carries can only narrow.
+
+def test_an_a2a_call_holds_at_most_the_callers_grant():
+    from splabs_gate.a2a import CHAIN, incoming, outgoing
+    sender = Conversation("orchestrator", {"hosts": {"bank.example": ["read", "write"]}, "agents": ["billing"]})
+    meta = outgoing(sender)
+    conv = incoming(meta, "partner", {"partner": {"hosts": {"bank.example": ["read"]}}}, "billing",
+                    {"hosts": {"bank.example": ["read", "write"]}})
+    assert conv.chain[0] == {"agent": "caller:partner",
+                             "task": {"hosts": {"bank.example": ["read"]}, "agents": ["orchestrator", "billing"]}}
+    assert conv.chain[-1]["agent"] == "orchestrator" and "billing" in conv.chain[-1]["task"]["agents"]
+    stranger = incoming(meta, "stranger", {}, "billing", {"hosts": {}})
+    assert stranger.chain[0]["task"] == {"agents": ["orchestrator", "billing"]}          # granted nothing
+    assert incoming({CHAIN: "not a list"}, "partner", {}, "billing", {}).chain[1:] == []
