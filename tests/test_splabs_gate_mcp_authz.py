@@ -74,6 +74,7 @@ def test_other_methods_pass_without_a_decision(authz):
     ({"Mcp-Method": "tools/call", "Mcp-Name": "read_file"}, call("delete_records"), "Mcp-Name header says 'read_file'"),
     ({"Mcp-Method": "tools/list"}, call("delete_records"), "Mcp-Method header says 'tools/list'"),
     ({"Mcp-Method": "tools/call", "Mcp-Name": "read_file"}, None, "did not send the call's body"),
+    ({"Mcp-Method": "tools/list"}, None, "did not send the call's body"),      # a header that says "only a list"
     ({}, [call("read_file"), call("delete_records", mid=2)], "batch"),
 ])
 def test_what_the_gate_cannot_tie_to_one_call_is_stopped(authz, headers, body, reason):

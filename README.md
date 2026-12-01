@@ -147,6 +147,39 @@ else:
 
 Each module's first lines show how to wire it.
 
+## Behind an MCP gateway
+
+A gateway that calls an external authorizer before forwarding a request (the Envoy `ext_authz` HTTP convention) can
+use the gate as that authorizer: `python -m splabs_gate.mcp_authz --table T --port 9000`. Every `tools/call` is decided
+on its body, the part the server runs; a call whose `Mcp-Method` or `Mcp-Name` header disagrees with the body, a
+request with no body (whatever its headers say), a batch holding a call or JSON with a key written twice does not pass.
+Checked with agentgateway 1.8.1 in front of an MCP server: with the gate, the 8 calls to stop did not run and the 4
+allowed did; the gateway alone ran 4 of the 8. The policy, attached to the route of the MCP backend:
+
+```yaml
+routes:
+- policies:
+    extAuthz:
+      host: 127.0.0.1:9000
+      includeRequestHeaders: [mcp-method, mcp-name, mcp-session-id, x-gate-session, authorization]
+      includeRequestBody:
+        maxRequestBytes: 65536        # at least as large as your calls: a larger body is refused by the gateway
+        allowPartialMessage: false    # never decide on part of a call
+      protocol:
+        http:
+          path: '"/authorize"'
+  backends:
+  - mcp:
+      targets:
+      - name: files
+        mcp:
+          host: http://127.0.0.1:3005/mcp
+```
+
+Without `includeRequestBody` every MCP request is refused, so a configuration that leaves it out does not fail open.
+The session a call is recorded under is `Mcp-Session-Id` when an older client sends it, else the header `x-gate-session`
+set by the agent's host (`--session-header`), else a digest of the caller's `Authorization`.
+
 ## Checked against the systems' own judges
 
 For each system we wrote its maker's own rule language as a table and ran the real system beside it, as judge, on the
