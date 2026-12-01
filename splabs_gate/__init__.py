@@ -17,8 +17,8 @@ decorator for any Python function an agent calls), `splabs_gate.langchain` (Lang
 by its own adapter. For the company's side, `splabs_gate.sender` sends an action with the objects it is about
 (`POST /manager/action`) and keeps actions on the same record in order.
 """
-from .client import Decision, Gate, GateUnreachable  # noqa: F401
+from .client import Decision, DuplicateKey, Gate, GateUnreachable, loads_once  # noqa: F401
 from . import openai as openai_tools  # noqa: E402,F401  function calling (OpenAI, vLLM, Ollama ...)
 
-__all__ = ["Gate", "Decision", "GateUnreachable"]
+__all__ = ["Gate", "Decision", "GateUnreachable", "DuplicateKey", "loads_once"]
 __version__ = "0.1.0"

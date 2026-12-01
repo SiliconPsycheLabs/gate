@@ -61,7 +61,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Optional
 
-from .client import Decision, Gate, _urllib_transport
+from .client import Decision, DuplicateKey, Gate, _urllib_transport, loads_once
 
 API_VERSION_DEFAULT = "2025-05-01"
 DEADLINE_MS = 800            # Copilot Studio gives 1,000 ms; the rest is the network and the adapter's own work
@@ -429,12 +429,15 @@ def make_handler(adapter: Adapter, base_path: str = ""):
                 return self._send(*adapter.validate(auth))
             if path == base + "/analyze-tool-execution":
                 try:
-                    body = json.loads(raw or b"null")
-                except ValueError:
+                    body = loads_once(raw or b"null")
+                except ValueError as bad:
                     try:
                         adapter.authenticate(auth)
                     except AuthError as e:
                         return self._send(*_error(2003, f"Authentication failed: {e}", 401))
+                    if isinstance(bad, DuplicateKey):   # Copilot Studio reads one of the two values, the gate cannot know
+                        return self._send(200, _block(REASON_UNREADABLE, "The action writes a key twice: it is not "
+                                                      "decided, so it does not run.", detail=str(bad)))
                     return self._send(*_error(4000, "The body is not valid JSON.", 400))
                 return self._send(*adapter.analyze(auth, body))
             self._send(*_error(4040, "No such endpoint.", 404))

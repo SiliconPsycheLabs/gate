@@ -19,6 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .client import Gate
+from .mcp_proxy import gated_message
 
 HOP = {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "accept-encoding"}
 
@@ -76,6 +77,14 @@ def make_handler(upstream: str, table: str, agent: str, gate_factory=None):
                 self.end_headers()
                 self.wfile.write(data)
 
+        def _reply(self, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def _refuse(self, msg_id, text: str):
             data = json.dumps({"jsonrpc": "2.0", "id": msg_id, "result": {
                 "content": [{"type": "text", "text": text}], "isError": True}}).encode()
@@ -87,10 +96,9 @@ def make_handler(upstream: str, table: str, agent: str, gate_factory=None):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            try:
-                msg = json.loads(body or b"null")
-            except ValueError:
-                msg = None
+            msg, refused = gated_message(body or b"null")
+            if refused is not None:                  # never forwarded: unreadable, a key written twice, a batched call
+                return self._reply(refused)
             if isinstance(msg, dict) and msg.get("method") == "tools/call" and "id" in msg:
                 p = msg.get("params") or {}
                 session = self.headers.get("Mcp-Session-Id") or "mcp-http"

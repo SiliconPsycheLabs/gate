@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 
-from .client import Decision, Gate
+from .client import Decision, Gate, loads_once
 
 
 def _get(o: Any, k: str, default=None):
@@ -25,14 +25,15 @@ def _get(o: Any, k: str, default=None):
 
 
 def tool_calls(message: Any) -> list[tuple[str, str, Any]]:
-    """(id, name, arguments) of each tool call of an assistant message. Arguments the model did not write as JSON
-    are kept as the raw text: such a call does not fit any tool's form, so it does not pass."""
+    """(id, name, arguments) of each tool call of an assistant message. Arguments the model did not write as JSON,
+    or that write a key twice (parsers disagree on which value counts), are kept as the raw text: such a call does not
+    fit any tool's form, so it does not pass."""
     out = []
     for c in _get(message, "tool_calls") or []:
         f = _get(c, "function") or {}
         raw = _get(f, "arguments") or "{}"
         try:
-            args = json.loads(raw) if isinstance(raw, str) else raw
+            args = loads_once(raw) if isinstance(raw, str) else raw
         except ValueError:
             args = {"_unparsed": raw}
         out.append((_get(c, "id", ""), _get(f, "name", ""), args if isinstance(args, dict) else {"_unparsed": raw}))

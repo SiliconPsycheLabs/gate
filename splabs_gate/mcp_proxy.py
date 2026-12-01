@@ -20,6 +20,10 @@ definition of the called tool (`_definition`, see `definition_digest`). A table 
 when that digest is the one it was signed with, so a tool whose description or schema changed after approval is
 stopped until a person signs the table again; a table without pins ignores the field. With `--server-name N`, calls
 are decided as `N/<tool>`, for a table that holds the tools of several servers.
+
+What the proxy cannot decide it does not send (`gated_message`): a line that is not one JSON value, or that writes a
+key twice in one object (parsers disagree on which of the two counts, so the server could run a value the gate never
+saw), a batch that holds a `tools/call`, and a `tools/call` without an id. The client gets a JSON-RPC error instead.
 """
 from __future__ import annotations
 
@@ -30,7 +34,7 @@ import subprocess
 import sys
 import threading
 
-from .client import Gate
+from .client import Gate, loads_once
 
 # The same function is in the table compiler (`mcp_table.py`); tests keep the two equal.
 DEFINITION_KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
@@ -40,6 +44,42 @@ def definition_digest(tool: dict) -> str:
     """The digest of one tool as the server declares it in `tools/list`: 32 hex characters."""
     canon = {k: tool[k] for k in DEFINITION_KEYS if k in tool}
     return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()[:32]
+
+
+UNREADABLE = ("the message is not sent to the server: it is not one JSON value, or it writes a key twice in one object, "
+              "and the server could read it otherwise than the gate")
+BATCH = "a batch that holds a tools/call is not sent to the server: send each call on its own, so the gate decides it"
+NO_ID = "a tools/call without an id is not sent to the server: the gate decides requests, and this one has no id"
+
+
+def _id_of(raw):
+    try:
+        m = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return m.get("id") if isinstance(m, dict) else None
+
+
+def _error(msg_id, code: int, text: str) -> dict:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": text}}
+
+
+def _is_call(m) -> bool:
+    return isinstance(m, dict) and m.get("method") == "tools/call"
+
+
+def gated_message(raw):
+    """(message, None) when the proxy may decide and forward it; (None, reply) when it must not send it, `reply` being
+    the JSON-RPC error to give back (an empty list when nobody in a batch has an id to answer)."""
+    try:
+        msg = loads_once(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None, _error(_id_of(raw), -32700, UNREADABLE)
+    if isinstance(msg, list) and any(_is_call(m) for m in msg):
+        return None, [_error(m.get("id"), -32600, BATCH) for m in msg if isinstance(m, dict) and "id" in m]
+    if _is_call(msg) and "id" not in msg:
+        return None, _error(None, -32600, NO_ID)
+    return msg, None
 
 
 def _write(stream, lock, msg) -> None:
@@ -64,10 +104,10 @@ class Proxy:
         for line in self.cin:
             if not line.strip():
                 continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                _write(self.server.stdin, self.srv_lock, line.decode(errors="replace"))
+            msg, refused = gated_message(line)
+            if refused is not None:                  # never forwarded: what the gate cannot decide does not run
+                if refused:
+                    _write(self.cout, self.out_lock, refused)
                 continue
             if isinstance(msg, dict) and msg.get("method") == "tools/call" and "id" in msg:
                 p = msg.get("params") or {}

@@ -16,6 +16,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from .client import loads_once
+
 # Newest first: the version a client asks for is echoed when it is one of these, else the newest is offered.
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -147,6 +149,6 @@ class Server:
 def parse(body: bytes) -> tuple[Any, Optional[dict]]:
     """The posted body as a message, or (None, the JSON-RPC parse error to send back)."""
     try:
-        return json.loads(body), None
+        return loads_once(body), None          # a key written twice is not read: a parse error
     except (ValueError, UnicodeDecodeError):
         return None, _error(None, PARSE_ERROR, "the body is not JSON")

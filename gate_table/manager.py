@@ -23,7 +23,7 @@ company system that does not answer, each ends in "does not pass" with its own f
 """
 import importlib
 
-from .engine import CREDENTIAL, DEFINITION, PAYLOAD, PRINCIPAL, TARGET
+from .engine import CREDENTIAL, DECLARED, DEFINITION, PARTY, PAYLOAD, PRINCIPAL, TARGET
 from .recorder import RecordingGate, SentView, matchers, restore, state_of
 from .shape import action_text, form_text, primary, shape_key, shape_of
 from .view import Guarded
@@ -117,8 +117,8 @@ def translate(translation, tool, args):
     if translation is None:
         return tool, args, None
     # set by the company's side, never translated: whose the call is, where it leads, the tool's definition, the stored
-    # credential it uses, what it will send (2.14.0)
-    reserved = {k: args[k] for k in (PRINCIPAL, TARGET, DEFINITION, CREDENTIAL, PAYLOAD) if k in args}
+    # credential it uses, what it will send (2.14.0), who receives it and what the site says of the page (2.15.0)
+    reserved = {k: args[k] for k in (PRINCIPAL, TARGET, DEFINITION, CREDENTIAL, PAYLOAD, PARTY, DECLARED) if k in args}
     principal = reserved
     args = {k: v for k, v in args.items() if k not in reserved}
     row = translation.get(tool)

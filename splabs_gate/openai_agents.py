@@ -19,7 +19,7 @@ import dataclasses
 import json
 from typing import Iterable, Optional
 
-from .client import Gate
+from .client import DuplicateKey, Gate, loads_once
 from .guard import acall_guarded
 
 
@@ -31,7 +31,9 @@ def gate_function_tool(tool, gate: Gate, on_deny: str = "message"):
 
     async def on_invoke_tool(ctx, raw: str):
         try:
-            args = json.loads(raw) if raw else {}
+            args = loads_once(raw) if raw else {}
+        except DuplicateKey:            # the tool parses `raw` itself: a value written twice is never decided on
+            args = {"_unparsed": raw}
         except ValueError:
             args = {"input": raw}
         return await acall_guarded(gate, name, args, lambda: inner(ctx, raw), on_deny)

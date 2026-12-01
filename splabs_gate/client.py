@@ -32,6 +32,26 @@ class GateUnreachable(RuntimeError):
     pass
 
 
+class DuplicateKey(ValueError):
+    """JSON text that writes a key twice in one object. JSON parsers disagree on which of the two counts (Python and
+    JavaScript keep the last, others the first or refuse), so the gate could decide on one value while the tool runs
+    the other: such text is never decided and never forwarded."""
+
+
+def _once(pairs):
+    seen = set()
+    for k, _ in pairs:
+        if k in seen:
+            raise DuplicateKey(f"the key {k!r} is written twice in one object")
+        seen.add(k)
+    return dict(pairs)
+
+
+def loads_once(text):
+    """`json.loads` that refuses a key written twice in one object (DuplicateKey, a ValueError)."""
+    return json.loads(text, object_pairs_hook=_once)
+
+
 @dataclass
 class Decision:
     passes: bool

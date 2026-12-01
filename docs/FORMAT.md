@@ -85,6 +85,13 @@ conversation's record; the gate still remembers nothing.
 - **A site's own boundary is a fact.** A path under a prefix of `session.boundaries` (the site's robots file, its
   sign-in wall, read by the caller's side) is outside a task that does not grant `private` on the host.
 - No `session.task`: nothing passes. An owner's opening does not widen the task.
+- **The page's own word (2.15.0).** The caller's side reads what the site says of a page before it opens it (its
+  `X-Robots-Tag` header, its robots meta, its sign-in wall) and sends `"_declared": "not public"`; the page is then a
+  boundary like a prefix of `session.boundaries`.
+- **Who receives is part of the action (2.15.0).** The caller's side reads who receives what an action moves (the seller
+  of a checkout, the payee of a payment, the account a post goes to) and sends it in the reserved field `_party`. On a
+  site for which `task.parties` names parties, a call that writes or signs in passes only with one of them; a call that
+  does not say who receives does not pass.
 
 ## Decoy replies
 
