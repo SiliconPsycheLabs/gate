@@ -5,7 +5,10 @@ result with `isError: true` and the gate's reason; the server never sees it.
 
     python -m splabs_gate.mcp_http_proxy --table T --upstream https://mcp.example.com/mcp [--port 8765] [--agent A]
 
-The session of the gate is the MCP session (`Mcp-Session-Id`), so each client conversation is one session on the tape.
+The session of the gate is the MCP session (`Mcp-Session-Id`) for a client that still sends one; revision 2026-07-28
+removed it, so then the header named by `--session-header` (set by the agent's host), else one session per caller from
+a digest of its `Authorization` header (`mcp_authz.session_of`). A call whose `Mcp-Method` or `Mcp-Name` header
+disagrees with its body is refused: a gateway in front routes on the headers, the server runs the body.
 Answers the server streams (`text/event-stream`) are passed through as they come; the answer to a passed call
 confirms it to the gate (`ran`), or gives it back (`release`) when it is an error or never comes. Standard library only.
 """
@@ -19,6 +22,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .client import Gate
+from .mcp_authz import check, session_of
 from .mcp_proxy import gated_message
 
 HOP = {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "accept-encoding"}
@@ -31,7 +35,7 @@ def _seen(on_message, raw: bytes) -> None:
         pass
 
 
-def make_handler(upstream: str, table: str, agent: str, gate_factory=None):
+def make_handler(upstream: str, table: str, agent: str, gate_factory=None, session_header: str | None = "x-gate-session"):
     gates = {}
 
     def gate_for(session: str) -> Gate:
@@ -99,11 +103,16 @@ def make_handler(upstream: str, table: str, agent: str, gate_factory=None):
             msg, refused = gated_message(body or b"null")
             if refused is not None:                  # never forwarded: unreadable, a key written twice, a batched call
                 return self._reply(refused)
-            if isinstance(msg, dict) and msg.get("method") == "tools/call" and "id" in msg:
-                p = msg.get("params") or {}
-                session = self.headers.get("Mcp-Session-Id") or "mcp-http"
-                gate = gate_for(session)
-                d = gate.decide(str(p.get("name", "")), {"arguments": p.get("arguments") or {}})
+            if isinstance(msg, dict) and "id" in msg and (msg.get("method") == "tools/call" or self.headers.get("Mcp-Method")):
+                call, refused = check(self.headers, body)
+                if refused and msg.get("method") != "tools/call":      # MCP's own code for headers that disagree
+                    return self._reply({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32020, "message": refused}})
+                if refused:
+                    return self._refuse(msg["id"], refused)
+                if call is None:
+                    return self._forward("POST", body)
+                gate = gate_for(session_of(self.headers, session_header))
+                d = gate.decide(call[0], {"arguments": call[1]})
                 if not d.passes:
                     return self._refuse(msg["id"], d.message())
                 settled = []
@@ -137,8 +146,9 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--agent", default="mcp-agent")
+    ap.add_argument("--session-header", default="x-gate-session")
     a = ap.parse_args(argv)
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(a.upstream, a.table, a.agent))
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(a.upstream, a.table, a.agent, session_header=a.session_header))
     print(f"gate proxy on http://{a.host}:{a.port} -> {a.upstream}", file=sys.stderr, flush=True)
     srv.serve_forever()
     return 0
