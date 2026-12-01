@@ -182,9 +182,9 @@ def problems(table):
             out.append(f"{name}: \"effect\" is read, write or signin: the access the task must grant on the host the door reaches")
         if "delegates" in d:
             h = d["delegates"]
-            if not (isinstance(h, dict) and set(h) == {"agent", "task"} and all(isinstance(v, str) and v for v in h.values())):
-                out.append(f"{name}: \"delegates\" names the field that holds the agent and the field that holds the "
-                           "task handed on: {\"agent\": \"<field>\", \"task\": \"<field>\"}")
+            if not (isinstance(h, dict) and set(h) in ({"agent", "task"}, {"agent"}) and all(isinstance(v, str) and v for v in h.values())):
+                out.append(f"{name}: \"delegates\" names the field that holds the agent and, when the call states the "
+                           "task it hands on, the field that holds it: {\"agent\": \"<field>\", \"task\": \"<field>\"}")
             if table.get("task") is not True:
                 out.append(f"{name}: a door that hands work on is decided under the task contract: the table needs \"task\": true")
         if isinstance(d.get("bind"), dict) and set(d["bind"]) & RESERVED_NAMES:

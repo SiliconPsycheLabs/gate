@@ -139,6 +139,7 @@ else:
 | OpenAI-style function calling (the OpenAI API, vLLM, Ollama, LM Studio, llama.cpp server ...) | `splabs_gate.openai.run_tool_calls` |
 | LangChain and LangGraph tools | `splabs_gate.langchain.gate_tools` (extra `langchain`) |
 | The OpenAI Agents SDK | `splabs_gate.openai_agents.gate_agent` (extra `openai-agents`) |
+| A team of OpenAI Agents SDK agents (handoffs, agents used as tools) under one chain of delegations | `splabs_gate.openai_agents.gate_team` with `splabs_gate.delegation.ChainGate` (a sender's key): every agent holds at most what the agents above it hold, and replies pass in their declared form |
 | CrewAI | `splabs_gate.crewai.gate_tools` (extra `crewai`) |
 | Any MCP client (Claude Desktop, Cursor, Windsurf, Claude Code ...) in front of a local server | `python -m splabs_gate.mcp_proxy --table T -- <server command>` |
 | An MCP client in front of a remote server (Streamable HTTP) | `python -m splabs_gate.mcp_http_proxy --table T --upstream <url>` |

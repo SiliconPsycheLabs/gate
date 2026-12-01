@@ -612,7 +612,8 @@ class Gate:
                     urls.append(v)
         hands = d.get("delegates")
         if isinstance(hands, dict):            # rule 30: work is handed only to an agent the task names, never wider
-            why = handing(task, sess, _field(plain, hands.get("agent", "")), _field(plain, hands.get("task", "")))
+            handed = _field(plain, hands["task"]) if "task" in hands else STANDING
+            why = handing(task, sess, _field(plain, hands.get("agent", "")), handed)
             if why:
                 return why
         reached = []
@@ -1018,8 +1019,13 @@ def effective_task(sess):
     return held, None
 
 
+STANDING = object()     # a handing that names no task (2.17.1): the agent called acts with its own standing task, as the
+                        # company declared it, narrowed by the chain (rule 29); the framework, not the model, picks it
+
+
 def handing(task, sess, who, handed):
-    """None when the acting agent may hand `handed` to the agent `who` (rule 30), else the fixed reason."""
+    """None when the acting agent may hand `handed` to the agent `who` (rule 30), else the fixed reason. `handed` is
+    STANDING when the door names no task field: then only the agent is checked, never back up the chain."""
     if not isinstance(who, str) or not who.strip():
         return "the call does not say which agent it hands the work to"
     above = [str(link.get("agent")) for link in (sess.get("chain") or []) if isinstance(link, dict)]
@@ -1027,6 +1033,8 @@ def handing(task, sess, who, handed):
         return f"{who} is already in this chain of delegations: work does not go back up it"
     if who not in [str(x) for x in (task.get("agents") or [])]:
         return f"the task does not name {who} among the agents this one may call"
+    if handed is STANDING:
+        return None
     if not isinstance(handed, dict):
         return "the call does not state the task it hands on"
     why = wider(handed, task)
