@@ -8,8 +8,9 @@ What is decided. Every `tools/call` goes to the gate (`Gate.decide`, the hosted 
 method passes. A call is decided on its body, the part the server runs; since MCP revision 2026-07-28 the client also
 writes the method and the tool's name in the headers `Mcp-Method` and `Mcp-Name`, and a gateway routes and checks on
 them, so a call whose headers and body disagree does not pass: the gate and the server must be talking about the same
-call. A call whose body did not reach this service (the gateway is not set to include it: agentgateway
-`includeRequestBody`, at least as large as the calls) does not pass either, and neither does a body cut short, a batch
+call. A request whose body did not reach this service does not pass, whatever its headers claim (the gateway must be set
+to include it: agentgateway `includeRequestBody`, at least as large as the calls; a gateway set without it lets no
+MCP request through, which is how the omission shows), and neither does a body cut short, a batch
 holding a call, or JSON that writes a key twice (`loads_once`).
 
 Whose conversation. Revision 2026-07-28 removed `Mcp-Session-Id`. The session the gate records a call under is, in
@@ -54,9 +55,7 @@ def check(headers, body: bytes | None):
     """(None, None) when the request is not a tool call and passes; (call, None) for a tool call to decide, as
     (name, arguments); (None, reason) when it must not pass whatever the gate says."""
     method_h, name_h = headers.get("Mcp-Method"), headers.get("Mcp-Name")
-    if not body:
-        if method_h is not None and method_h != "tools/call":
-            return None, None                   # no body to check against, and not a call: nothing to decide
+    if not body:                                # whatever the headers claim: a header is what a request says of itself
         return None, NO_BODY
     try:
         msg = loads_once(body)
