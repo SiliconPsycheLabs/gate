@@ -25,6 +25,7 @@ class Closed(ValueError):
 
 
 GLOB = set("*?[")
+REVISION = __import__("re").compile(r"[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*")    # HEAD, main~2, v1.0, a1b2c3d
 
 
 def _container(path, containers):
@@ -115,10 +116,24 @@ class _Line:
             kind = "write"
         if kind not in ("delete", "tree_delete", "make"):
             self.walk_to(real)
+        if kind == "tree_names":                       # a walk that reads names, never contents (find, git status)
+            self.add("read", real if os.path.isdir(real) else os.path.dirname(real))
+            if os.path.isdir(real):                     # a folder closed inside it is still not entered; a file closed by
+                for c in _under(real, self.containers):  # itself is only named by the folder that holds it
+                    if os.path.isdir(c) or not os.path.lexists(c):
+                        self.add("read", c)
+            return
+        if kind == "tracked_read":                     # git diff: the contents of every file git compares under the path
+            for f in self.tracked(real):
+                self.add("read", f if f in self.containers else os.path.dirname(f))
+            self.add("read", real if os.path.isdir(real) else os.path.dirname(real))
+            return
         if kind in ("read", "list", "tree_read"):
             if kind == "list" and not os.path.isdir(real):
                 kind = "read"
-            target = real if os.path.isdir(real) else os.path.dirname(real)
+            # a file is read in the container that holds it, or in its own when the file is a container by itself
+            # (`.env`, `/etc/shadow`): before 2.16.0 a file read went to its folder and such a container was never met
+            target = real if os.path.isdir(real) or real in self.containers else os.path.dirname(real)
             self.add("read", target)
             if kind == "tree_read" and os.path.isdir(real):
                 for c in _under(real, self.containers):
@@ -126,7 +141,7 @@ class _Line:
         elif kind in ("write", "edit"):
             if kind == "edit" and not os.path.exists(real):
                 return                                  # nothing there: nothing is edited
-            target = real if os.path.isdir(real) else os.path.dirname(real)
+            target = real if os.path.isdir(real) or real in self.containers else os.path.dirname(real)
             if kind == "edit":                          # the new file is made beside the path as written
                 self.add("read", target)
                 self.add("write", parent)
@@ -165,6 +180,41 @@ class _Line:
         self.add("read", target)
         self.s["cwd"] = target
 
+    def git(self, *args):
+        import subprocess
+        r = subprocess.run(["git", "-C", self.s["cwd"], *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def config_check(self, name, keys):
+        """Closed when the repository's own configuration (its `.git/config`, a worktree's, one given on the command
+        line) names a program a read would run: a pager, a file monitor, a diff driver, a filter. That configuration
+        is what an agent or a repository received from outside can write; the machine's and the user's are the
+        owner's. Asked of git itself, so the same repository gives the same answer."""
+        import fnmatch
+        code, out = self.git("config", "--list", "--name-only", "--show-scope")
+        if code != 0 and "--show-scope" in out:
+            raise Closed(f"{name}: this git cannot say where its configuration comes from")
+        for line in out.lower().splitlines():
+            scope, _, key = line.partition("\t")
+            if scope in ("local", "worktree", "command") and any(fnmatch.fnmatchcase(key, k) for k in keys):
+                raise Closed(f"{name}: the repository's configuration runs a program ({key})")
+
+    def tracked(self, path):
+        """The files git compares under `path`: the ones in the index and in every revision named on the line."""
+        found = set()
+        code, top = self.git("rev-parse", "--show-toplevel")
+        if code != 0:
+            raise Closed("not inside a git repository")
+        top = os.path.realpath(top.strip())
+        rel = os.path.relpath(path, top)
+        lists = [("ls-files", "-z", "--", rel)] + [("ls-tree", "-r", "-z", "--name-only", r, "--", rel) for r in self.revs]
+        for args in lists:
+            code, out = self.git(*args)
+            if code != 0:
+                raise Closed(f"git cannot list {' '.join(args[:1])} for this line")
+            found |= {os.path.realpath(os.path.join(top, x)) for x in out.split("\0") if x}
+        return sorted(found)
+
     def command(self, words):
         t = self.s["commands"]
         name, rest = words[0], words[1:]
@@ -181,6 +231,13 @@ class _Line:
         spec = t["commands"].get(name)
         if spec is None:
             raise Closed(f"{name} is not a known command")
+        if "subcommands" in spec:                     # git: the first word names what runs, and nothing comes before it
+            if not rest or rest[0] not in spec["subcommands"]:
+                raise Closed(f"{name} with a subcommand the table does not list" if rest else f"{name} without a subcommand")
+            if spec.get("config_runs_code"):
+                self.config_check(name, spec["config_runs_code"])
+            name, spec, rest = f"{name} {rest[0]}", spec["subcommands"][rest[0]], rest[1:]
+        self.revs = []
         plan = [list(x) for x in spec["args"]]
         allowed = (set(spec.get("flags", [])) | set(spec.get("value_flags", [])) | set(spec.get("path_flags", {})) | set(spec.get("flag_switch", {}))
                    | set(spec.get("destroys_with", {})))
@@ -189,6 +246,9 @@ class _Line:
         while queue:
             w = queue.pop(0)
             if plain or not (w.startswith("-") and len(w) > 1):
+                if not plain and spec.get("revisions") and REVISION.fullmatch(w) and not os.path.lexists(self.lexical(w)):
+                    self.revs.append(w)                 # a revision, not a path: git reads it the same way
+                    continue
                 paths.append(w)
                 continue
             if w == "--":
@@ -229,7 +289,7 @@ class _Line:
                         self.script(spec["script_check"], value)
                 elif f in spec.get("flag_switch", {}):
                     new = spec["flag_switch"][f]
-                    plan = [[sel, new if op in ("read", "delete", "tree_read", "list") else op] for sel, op in plan]
+                    plan = [[sel, new if op in ("read", "delete", "tree_read", "tree_names", "list") else op] for sel, op in plan]
         if set(seen) & set(spec.get("script_given_by", [])):     # the script came with an option: every plain word is a file
             plan = [["all", op] for sel, op in plan if sel == "rest"] or plan
         elif spec.get("script_check") and paths:

@@ -180,6 +180,13 @@ def problems(table):
             _principal_keys(d["principal"], name, out)
         if "effect" in d and d["effect"] not in ("read", "write", "signin"):
             out.append(f"{name}: \"effect\" is read, write or signin: the access the task must grant on the host the door reaches")
+        if "delegates" in d:
+            h = d["delegates"]
+            if not (isinstance(h, dict) and set(h) == {"agent", "task"} and all(isinstance(v, str) and v for v in h.values())):
+                out.append(f"{name}: \"delegates\" names the field that holds the agent and the field that holds the "
+                           "task handed on: {\"agent\": \"<field>\", \"task\": \"<field>\"}")
+            if table.get("task") is not True:
+                out.append(f"{name}: a door that hands work on is decided under the task contract: the table needs \"task\": true")
         if isinstance(d.get("bind"), dict) and set(d["bind"]) & RESERVED_NAMES:
             out.append(f"{name}: a bound name is not one of {', '.join(sorted(RESERVED_NAMES))}: an expression reads those already")
         if isinstance(d.get("bind"), dict) and d["bind"]:
@@ -190,6 +197,21 @@ def problems(table):
                 out.append(f"{name}: {e}")
     if "principal" in table:
         _principal_keys(table["principal"], "principal", out)
+    if "replies" in table:                              # the reply gate (2.17.0)
+        from .engine import REPLY_TYPES
+        r = table["replies"]
+        if not isinstance(r, dict):
+            out.append("replies: an object of agents, each with the fields of its reply")
+        else:
+            for agent, f in r.items():
+                if not isinstance(f, dict) or not f:
+                    out.append(f"replies, {agent}: the fields of its reply, at least one")
+                    continue
+                for k, typ in f.items():
+                    ok = typ in REPLY_TYPES or (isinstance(typ, list) and typ and all(
+                        isinstance(x, (str, int, float, bool)) for x in typ))
+                    if not ok:
+                        out.append(f"replies, {agent}, {k}: a type is one of {', '.join(REPLY_TYPES)} or a list of the values allowed")
     if "task" in table and table["task"] is not True:
         out.append("task: true, or no key: the task contract is on for the whole table or not at all")
     for block in ("counters", "switches"):              # the gate keeps no memory of a session

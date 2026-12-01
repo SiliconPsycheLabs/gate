@@ -142,6 +142,7 @@ else:
 | CrewAI | `splabs_gate.crewai.gate_tools` (extra `crewai`) |
 | Any MCP client (Claude Desktop, Cursor, Windsurf, Claude Code ...) in front of a local server | `python -m splabs_gate.mcp_proxy --table T -- <server command>` |
 | An MCP client in front of a remote server (Streamable HTTP) | `python -m splabs_gate.mcp_http_proxy --table T --upstream <url>` |
+| Behind an MCP gateway that calls an external authorizer (agentgateway `extAuthz` over HTTP, Envoy, Istio) | `python -m splabs_gate.mcp_authz --table T --port 9000`: the gateway must send the request body and the `mcp-method`, `mcp-name` and `authorization` headers |
 | Coding agents with hooks: Claude Code, OpenAI Codex CLI, Cursor | `python -m splabs_gate.hooks --agent claude-code --table T` |
 
 Each module's first lines show how to wire it.

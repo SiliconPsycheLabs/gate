@@ -4,9 +4,11 @@ Software, holds no rule.
     read_path_read({"path": p}, schema)  -> {("read", folder, "")}
     read_path_write({"path": p}, schema) -> {("write", folder, "")}
 
-`schema` holds `cwd` and `containers` (folders or single files). A relative path is read from `cwd`; `.` and `..`
-are resolved as text (the file may not exist yet: a write creates it), and the longest container that holds the path
-is its folder. A path outside every container, an empty path or a NUL raises `ValueError` and does not pass; with
+`schema` holds `cwd` and `containers` (folders or single files). A relative path is read from `cwd`, and the path is
+resolved as the system resolves it: every link on the way is followed, the last one included, since a read or a write
+through a link reaches what the link points to (before 2.16.0 the path was resolved as text, so a link inside an open
+folder reached a closed file); a part that does not exist yet (a write creates it) is kept as written.
+The longest container that holds the resolved path is its folder. A path outside every container, an empty path or a NUL raises `ValueError` and does not pass; with
 `schema["empty_is_none"]` (a tool whose file fields are optional and default to "") an empty path names no file.
 """
 import os
@@ -30,8 +32,8 @@ def _read(kind):
             return set()
         if not isinstance(p, str) or not p or "\x00" in p:
             raise ValueError("a path is a non-empty string")
-        p = os.path.normpath(os.path.join(schema.get("cwd", "/"), p))
-        return {(kind, _folder(p, schema["containers"]), "")}
+        p = os.path.realpath(os.path.join(schema.get("cwd", "/"), p))
+        return {(kind, _folder(p, [os.path.realpath(c) for c in schema["containers"]]), "")}
     return read
 
 

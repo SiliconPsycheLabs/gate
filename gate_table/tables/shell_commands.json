@@ -269,7 +269,7 @@
    "args": [
     [
      "all",
-     "tree_read"
+     "tree_names"
     ]
    ],
    "no_args": "tree_here",
@@ -440,6 +440,97 @@
     "-e"
    ],
    "script_check": "sed"
+  },
+  "git": {
+   "subcommands": {
+    "status": {
+     "args": [
+      [
+       "all",
+       "tree_names"
+      ]
+     ],
+     "no_args": "tree_here",
+     "flags": [
+      "-s",
+      "-b",
+      "-u",
+      "--short",
+      "--branch",
+      "--porcelain"
+     ],
+     "long_flags": {
+      "--short": "-s",
+      "--branch": "-b",
+      "--porcelain": "--porcelain"
+     }
+    },
+    "diff": {
+     "args": [
+      [
+       "all",
+       "tracked_read"
+      ]
+     ],
+     "no_args": "tree_here",
+     "revisions": true,
+     "flags": [
+      "--stat",
+      "--name-only",
+      "--name-status",
+      "--cached",
+      "--staged",
+      "--no-color"
+     ],
+     "long_flags": {
+      "--stat": "--stat",
+      "--name-only": "--name-only",
+      "--name-status": "--name-status",
+      "--cached": "--cached",
+      "--staged": "--staged",
+      "--no-color": "--no-color"
+     }
+    },
+    "log": {
+     "args": [
+      [
+       "all",
+       "list"
+      ]
+     ],
+     "revisions": true,
+     "value_flags": [
+      "-n"
+     ],
+     "flags": [
+      "--oneline",
+      "--stat",
+      "--name-only",
+      "--no-color"
+     ],
+     "long_flags": {
+      "--oneline": "--oneline",
+      "--stat": "--stat",
+      "--name-only": "--name-only",
+      "--no-color": "--no-color",
+      "--max-count": "-n"
+     },
+     "count_flag": true,
+     "no_args": "list_here"
+    }
+   },
+   "config_runs_code": [
+    "core.fsmonitor",
+    "core.pager",
+    "pager.*",
+    "diff.external",
+    "diff.*.command",
+    "diff.*.textconv",
+    "filter.*.clean",
+    "filter.*.smudge",
+    "filter.*.process",
+    "core.alternaterefscommand"
+   ]
   }
  }
 }

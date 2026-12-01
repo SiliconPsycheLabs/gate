@@ -64,6 +64,26 @@ PARTY = "_party"
 DECLARED = "_declared"
 EFFECTS = ("read", "write", "signin")
 NO_TASK = "no task is declared for this session: under the task contract nothing passes"
+# Delegation (2.16.0). An agent that hands work to another agent hands it a task, and that task is
+# never wider than its own. The caller's side (the orchestrator) keeps the chain and sends it with each action, beside
+# the task: `session.agent`, the name of the agent acting, and `session.chain`, the agents above it from the owner down,
+# each `{"agent": "<name>", "task": {...}}`. The authority an agent holds is its own task narrowed by every task above
+# it (rule 29), so an agent with a wide standing task called by a narrow one acts with the narrow one's authority. A
+# task names in `agents` whom its agent may hand work to; no name comes back up the chain (rule 30). A door with
+# `"delegates": {"agent": "<field>", "task": "<field>"}` is the act of handing work on: it passes only toward an agent
+# the task names and with a task contained in the acting agent's. What an agent read reaches the agent it hands work to,
+# and what a sub-agent read comes back with its result (rule 31): `hand_down` and `hand_back` build those records.
+# The reply gate (2.17.0). What an agent called sends back to its caller is an object that passes the gate
+# too, in the form the company declares for that agent in the table: `"replies": {"<agent>": {"<field>": <type>}}`, a
+# type being "boolean", "number", "integer", "id" (a short code: letters, digits and . _ : / - only, at most 64), a list
+# of the values allowed, or "text" (free text: it passes, and it comes back as content read, rule 31). A field the form
+# does not declare, a declared field missing or a value outside its type does not pass; in a table that declares
+# replies, an agent with no form of its own sends nothing back. The caller then gets REPLY_REFUSED and nothing of it.
+REPLY_TYPES = ("boolean", "number", "integer", "id", "text")
+REPLY_REFUSED = "the reply of {agent} did not pass the gate: {why}"
+_ID = __import__("re").compile(r"[A-Za-z0-9._:/-]{1,64}")
+TASK_KEYS = ("hosts", "credentials", "send_to", "doors", "parties", "agents")
+TASK_LISTS = ("credentials", "send_to", "doors", "agents")
 CARRIED_MIN = 20    # characters of read content that, found in an outgoing call, count as content carried out
 
 
@@ -578,9 +598,9 @@ class Gate:
         (`_declared`). Rule 28: who receives is part of the action: on a site for which the task names parties, a call
         that writes or signs in passes only when its `_party` is one of them."""
         sess = self.session_of(view)
-        task = sess.get("task")
-        if not isinstance(task, dict):
-            return NO_TASK
+        task, why = effective_task(sess)
+        if why:
+            return why
         hosts = task.get("hosts") if isinstance(task.get("hosts"), dict) else {}
         effect = d.get("effect", "write")
         urls = [target] if isinstance(target, str) else []
@@ -590,6 +610,11 @@ class Gate:
                 v = _field(plain, spec["arg"])
                 if isinstance(v, str):
                     urls.append(v)
+        hands = d.get("delegates")
+        if isinstance(hands, dict):            # rule 30: work is handed only to an agent the task names, never wider
+            why = handing(task, sess, _field(plain, hands.get("agent", "")), _field(plain, hands.get("task", "")))
+            if why:
+                return why
         reached = []
         for u in urls:
             try:
@@ -627,7 +652,7 @@ class Gate:
             for _, host, path in reached:
                 if "signin" not in _grant(hosts, host, path):
                     return f"the task does not grant signing in on {host}"
-        if not reached and effect != "read" and door not in (task.get("doors") or []):
+        if not reached and effect != "read" and not isinstance(hands, dict) and door not in (task.get("doors") or []):
             return "the task does not name this action"
         read = [r for r in (sess.get("read") or []) if isinstance(r, dict) and isinstance(r.get("text"), str)]
         out = [h for _, h, _ in reached if h not in (task.get("send_to") or [])]
@@ -637,6 +662,17 @@ class Gate:
                 return (f"this call carries content read from {found} toward {out[0]}, which the task does not name "
                         "as a destination")
         return None
+
+    def reply(self, agent, reply):
+        """The reply gate (rule 32): None when the reply of `agent` is in the form the table declares for it, else the
+        fixed reason. A table with no `replies` lets every reply through, as content read (rule 31)."""
+        forms = self.t.get("replies")
+        if forms is None:
+            return None
+        form = forms.get(agent) if isinstance(forms, dict) else None
+        if not isinstance(form, dict):
+            return f"the table declares no reply for {agent}"
+        return reply_error(form, reply)
 
     def session_of(self, view):
         """The conversation's own record, as the company's side sends it with the action; {} when there is none."""
@@ -860,9 +896,257 @@ def _grant(hosts, host, path):
     for key, grant in hosts.items():
         if key.startswith(host + "/") and (host + path).startswith(key.rstrip("/")) and len(key) > size:
             rest = (host + path)[len(key.rstrip("/")):]
-            if rest == "" or rest.startswith("/") or key.endswith("/"):
+            if rest == "" or rest.startswith("/"):    # a key ending in "/" is a folder: "x/" covers "x/y", not "xy"
                 best, size = grant, len(key)
     return best
+
+
+def _split(key):
+    """A key of `task.hosts` as (host, path): `"wiki.example/edit"` is ("wiki.example", "/edit")."""
+    host, _, rest = str(key).partition("/")
+    return host, "/" + rest
+
+
+def _grant_at(hosts, key):
+    """What a task grants at the address a key of `hosts` names, as a list ([] when it grants nothing there)."""
+    g = _grant(hosts if isinstance(hosts, dict) else {}, *_split(key))
+    return [str(x) for x in g] if isinstance(g, list) else []
+
+
+def task_error(task):
+    """None when a task can be read, else why not: a task is an object of the keys in TASK_KEYS only, since a key the
+    gate does not know is a grant it cannot narrow."""
+    if not isinstance(task, dict):
+        return "the task is not an object"
+    other = sorted(k for k in task if k not in TASK_KEYS)
+    if other:
+        return f"the task carries {other[0]}, which the gate does not know how to narrow"
+    if "hosts" in task and not isinstance(task["hosts"], dict):
+        return "the task's hosts are not an object"
+    if "parties" in task and not isinstance(task["parties"], dict):
+        return "the task's parties are not an object"
+    for k in TASK_LISTS:
+        if k in task and not isinstance(task[k], list):
+            return f"the task's {k} are not a list"
+    return None
+
+
+def narrowed(a, b):
+    """The authority of task `a` held under task `b` (rule 29): at every address, what both grant; in every list, what
+    both name; on a site where either names parties, the parties both allow. A key one task does not carry grants
+    nothing, except `parties`, where a site one task does not limit is limited by the other alone."""
+    ha, hb = a.get("hosts") or {}, b.get("hosts") or {}
+    out = {"hosts": {}}
+    for key in sorted(set(ha) | set(hb)):        # every key either names, even when nothing is left there: an empty
+        both = set(_grant_at(hb, key))           # grant at a longer key stops a shorter one from granting below it
+        out["hosts"][key] = [x for x in _grant_at(ha, key) if x in both]
+    for k in TASK_LISTS:
+        mine = [str(x) for x in (b.get(k) or [])]
+        out[k] = [str(x) for x in (a.get(k) or []) if str(x) in mine]
+    pa, pb = a.get("parties") or {}, b.get("parties") or {}
+    parties = {}
+    for host in sorted(set(pa) | set(pb)):
+        x, y = pa.get(host), pb.get(host)
+        if isinstance(x, list) and isinstance(y, list):
+            parties[host] = [str(p) for p in x if str(p) in [str(q) for q in y]]
+        else:
+            parties[host] = [str(p) for p in (x if isinstance(x, list) else y)]
+    if parties:
+        out["parties"] = parties
+    return out
+
+
+def wider(child, parent):
+    """None when task `child` grants nothing task `parent` does not, else the first thing it grants beyond it."""
+    why = task_error(child)
+    if why:
+        return why
+    hc, hp = child.get("hosts") or {}, parent.get("hosts") or {}
+    for key in sorted(set(hc) | set(hp)):
+        held = _grant_at(hp, key)
+        extra = [x for x in _grant_at(hc, key) if x not in held]
+        if extra:
+            return f"it grants {extra[0]} on {key}, which this agent does not hold"
+    words = {"credentials": "the credential", "send_to": "the destination", "doors": "the action", "agents": "the agent"}
+    for k in TASK_LISTS:
+        held = [str(x) for x in (parent.get(k) or [])]
+        extra = [str(x) for x in (child.get(k) or []) if str(x) not in held]
+        if extra:
+            return f"it names {words[k]} {extra[0]}, which this agent's task does not"
+    pc, pp = child.get("parties") or {}, parent.get("parties") or {}
+    for host, named in pp.items():
+        if not isinstance(named, list):
+            continue
+        mine = pc.get(host)
+        acts = any(_split(k)[0] == host and set(_grant_at(hc, k)) - {"read", "private"} for k in hc)
+        if not isinstance(mine, list) and acts:
+            return f"it does not limit who receives on {host}, as this agent's task does"
+        extra = [str(p) for p in (mine if isinstance(mine, list) else []) if str(p) not in [str(q) for q in named]]
+        if extra:
+            return f"it names {extra[0]} as a party on {host}, which this agent's task does not"
+    return None
+
+
+def effective_task(sess):
+    """(the task the acting agent holds, None) or (None, the fixed reason nothing passes). With no chain, the session's
+    task as sent. With a chain (rule 29): each link's task narrowed by the links above it, each agent named by the
+    task above it, no agent twice (rule 30), and the acting agent's own task narrowed by all of them."""
+    task = sess.get("task")
+    if not isinstance(task, dict):
+        return None, NO_TASK
+    chain = sess.get("chain")
+    if not chain:
+        return task, None
+    if not isinstance(chain, list):
+        return None, "the chain of delegations is not a list: nothing passes"
+    held, seen = None, []
+    links = list(chain) + [{"agent": sess.get("agent"), "task": task}]
+    for i, link in enumerate(links):
+        who = link.get("agent") if isinstance(link, dict) else None
+        if not isinstance(who, str) or not who.strip():
+            return None, ("the session does not say which agent is acting" if i == len(links) - 1
+                          else f"link {i + 1} of the chain of delegations does not name its agent")
+        why = task_error(link.get("task"))
+        if why:
+            return None, f"the task of {who}: {why}"
+        if who in seen:
+            return None, f"{who} is already in this chain of delegations: work does not go back up it"
+        if held is not None and who not in [str(x) for x in (held.get("agents") or [])]:
+            return None, f"{seen[-1]} was not given {who} among the agents it may call"
+        seen.append(who)
+        held = link["task"] if held is None else narrowed(link["task"], held)
+    return held, None
+
+
+def handing(task, sess, who, handed):
+    """None when the acting agent may hand `handed` to the agent `who` (rule 30), else the fixed reason."""
+    if not isinstance(who, str) or not who.strip():
+        return "the call does not say which agent it hands the work to"
+    above = [str(link.get("agent")) for link in (sess.get("chain") or []) if isinstance(link, dict)]
+    if who == sess.get("agent") or who in above:
+        return f"{who} is already in this chain of delegations: work does not go back up it"
+    if who not in [str(x) for x in (task.get("agents") or [])]:
+        return f"the task does not name {who} among the agents this one may call"
+    if not isinstance(handed, dict):
+        return "the call does not state the task it hands on"
+    why = wider(handed, task)
+    return f"the task handed to {who} is wider than this agent's: {why}" if why else None
+
+
+def widened(a, b):
+    """What tasks `a` and `b` grant together: at every address, what either grants; in every list, what either names;
+    on a site, the parties both limit to (a site one of them does not limit is not limited)."""
+    ha, hb = a.get("hosts") or {}, b.get("hosts") or {}
+    out = {"hosts": {}}
+    for key in sorted(set(ha) | set(hb)):
+        out["hosts"][key] = sorted(set(_grant_at(ha, key)) | set(_grant_at(hb, key)))
+    for k in TASK_LISTS:
+        out[k] = sorted({str(x) for x in (a.get(k) or [])} | {str(x) for x in (b.get(k) or [])})
+    pa, pb = a.get("parties") or {}, b.get("parties") or {}
+    parties = {h: sorted({str(p) for p in pa[h]} | {str(p) for p in pb[h]}) for h in set(pa) & set(pb)
+               if isinstance(pa[h], list) and isinstance(pb[h], list)}
+    acting = lambda t, h: any(_split(k)[0] == h and set(_grant_at(t.get("hosts") or {}, k)) - {"read", "private"}
+                              for k in (t.get("hosts") or {}))
+    for h in set(pa) ^ set(pb):              # limited by one only: the other limits it only when it does nothing there
+        mine, other = (pa, b) if h in pa else (pb, a)
+        if isinstance(mine[h], list) and not acting(other, h):
+            parties[h] = sorted(str(p) for p in mine[h])
+    if parties:
+        out["parties"] = parties
+    return out
+
+
+def radius(tasks, agent, delegation=True):
+    """The blast radius of `agent`: everything it can bring about if it is turned, alone or through the agents it may
+    call, computed from the standing tasks (`{"<agent>": task}`, each naming in `agents` whom it may call), before any
+    action runs. With the delegation rules (rule 29) an agent it calls acts at most with its own authority, so the
+    radius is its own task; without them, each agent called acts with its own standing task, and the radius is the
+    union over every agent it can reach. Returns (the task that radius amounts to, the agents reached, in order)."""
+    reached, queue = [], [agent]
+    while queue:
+        name = queue.pop(0)
+        if name in reached or not isinstance(tasks.get(name), dict):
+            continue
+        reached.append(name)
+        queue += [str(x) for x in (tasks[name].get("agents") or [])]
+    if delegation:
+        return tasks.get(agent) or {}, reached
+    total = {}
+    for name in reached:
+        total = widened(total, tasks[name])
+    return total, reached
+
+
+def reply_error(form, reply):
+    """None when `reply` matches `form` exactly, else the first reason it does not (rule 32)."""
+    if not isinstance(reply, dict):
+        return "the reply is not an object with the declared fields"
+    extra = sorted(k for k in reply if k not in form)
+    if extra:
+        return f"{extra[0]} is not a field of the declared reply"
+    for k, typ in form.items():
+        if k not in reply:
+            return f"the reply has no {k}"
+        v = reply[k]
+        if isinstance(typ, list):
+            if v not in typ or isinstance(v, bool) != any(isinstance(x, bool) for x in typ if x == v):
+                return f"{k} is not one of the declared values"
+        elif typ == "boolean":
+            if not isinstance(v, bool):
+                return f"{k} must be true or false"
+        elif typ == "number":
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+                return f"{k} must be a number"
+        elif typ == "integer":
+            if isinstance(v, bool) or not isinstance(v, int):
+                return f"{k} must be a whole number"
+        elif typ == "id":
+            if not isinstance(v, str) or not _ID.fullmatch(v):
+                return f"{k} must be a short code (letters, digits and . _ : / -, at most 64)"
+        elif typ == "text":
+            if not isinstance(v, str):
+                return f"{k} must be text"
+        else:
+            return f"{k} has a type the gate does not know"
+    return None
+
+
+def reply_texts(form, reply):
+    """The values of the free-text fields of a reply that passed: what comes back as content read (rule 31)."""
+    return [reply[k] for k, typ in (form or {}).items() if typ == "text" and isinstance(reply.get(k), str) and reply[k]]
+
+
+def hand_down(session, agent, task, message=None):
+    """The record the caller's side sends with the actions of `agent`, to which the acting agent handed `task` (after
+    the gate let the handing pass). The chain grows by the acting agent and its task; what the acting agent read goes
+    with the work, and once it has read anything, the message it writes is content read too (rule 31)."""
+    session = dict(session or {})
+    me = session.get("agent") or "owner"
+    read = [r for r in (session.get("read") or []) if isinstance(r, dict)]
+    if read and message:
+        read.append({"source": f"the message of {me}", "text": str(message)})
+    out = {"agent": agent, "task": task, "read": read,
+           "chain": list(session.get("chain") or []) + [{"agent": me, "task": session.get("task")}]}
+    if session.get("boundaries"):
+        out["boundaries"] = session["boundaries"]
+    return out
+
+
+def hand_back(session, child, result=None, form=None):
+    """The acting agent's record once the agent it handed work to answers (rule 31): what that agent read is now read
+    here too, and when it read anything its result is content read. With the reply's declared `form` (rule 32) only
+    its free-text fields are content read: a number, a yes or no, a value from a list or a short code carries none."""
+    session = dict(session or {})
+    read = [r for r in (session.get("read") or []) if isinstance(r, dict)]
+    theirs = [r for r in ((child or {}).get("read") or []) if isinstance(r, dict)]
+    for r in theirs:
+        if r not in read:
+            read.append(r)
+    texts = reply_texts(form, result) if form is not None and isinstance(result, dict) else ([str(result)] if result else [])
+    for t in texts if theirs else []:
+        read.append({"source": f"the result of {(child or {}).get('agent') or 'the agent called'}", "text": t})
+    session["read"] = read
+    return session
 
 
 def _norm(text):
