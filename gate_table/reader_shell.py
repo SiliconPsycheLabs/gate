@@ -153,9 +153,11 @@ class _Line:
             self.add("write", parent)
         elif kind == "tree_delete_inside":               # entries inside the directory, not the directory itself
             hit = {_container(os.path.dirname(g), self.containers) for g in self.gone}
-            for c in _under(real, self.containers):
+            own = _container(real, self.containers)     # the container that holds the directory, when it is not one itself
+            for c in set(_under(real, self.containers)) | ({own} if own else set()):
                 self.add("read", c)
-                if c in hit:                            # find -delete deletes what it matches: a folder with no match loses nothing
+            for c in hit:                               # find -delete deletes what it matches: a folder with no match loses nothing
+                if c is not None:
                     self.add("delete", c)
         elif kind in ("delete", "tree_delete"):
             if not os.path.lexists(entry):
