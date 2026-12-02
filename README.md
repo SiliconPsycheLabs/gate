@@ -246,6 +246,22 @@ What a rule says that the table cannot state exactly is printed, never dropped. 
 guardrails policy read by agentgateway itself let 2 of 5 attempts through and refused 1 of 3 legitimate calls; imported,
 0 of 5 and 3 of 3.
 
+### Write the table in the gateway's own rules
+
+`splabs_gate.export_policy` writes a gate table in a vendor's rule language where that language states it exactly:
+which tools may be called. For agentgateway, an `mcpAuthorization` rule for every tool the table does not close, so a
+closed tool is refused by the gateway itself and not listed to the agent; for Claude Code, a deny rule for every closed
+tool. What depends on a call's arguments stays with the gate (the gateway's external authorizer, or the agent's hook),
+and is listed.
+
+```
+python -m splabs_gate.export_policy table.json agentgateway > policy.yaml
+python -m splabs_gate.export_policy table.json claude-code mcp__files__ > deny.json
+```
+
+In our test, with the gate unreachable and the gateway set to let calls through when its authorizer cannot decide, the
+closed tool stayed closed only with the exported rules.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).

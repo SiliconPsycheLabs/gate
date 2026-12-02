@@ -17,8 +17,23 @@ decorator for any Python function an agent calls), `splabs_gate.langchain` (Lang
 by its own adapter. For the company's side, `splabs_gate.sender` sends an action with the objects it is about
 (`POST /manager/action`) and keeps actions on the same record in order.
 """
-from .client import Decision, DuplicateKey, Gate, GateUnreachable, loads_once  # noqa: F401
-from . import openai as openai_tools  # noqa: E402,F401  function calling (OpenAI, vLLM, Ollama ...)
+# The names below load on first use (PEP 562), so a program that needs one module of the package, such as the local
+# hook `splabs_gate.local` that Claude Code starts before every tool call, does not pay for the HTTP client.
+_FROM_CLIENT = ("Decision", "DuplicateKey", "Gate", "GateUnreachable", "loads_once")
+
+
+def __getattr__(name):
+    import importlib                            # `from . import x` here would call this function again
+    if name in _FROM_CLIENT:
+        return getattr(importlib.import_module(".client", __name__), name)
+    if name in ("openai", "openai_tools"):     # function calling (OpenAI, vLLM, Ollama ...)
+        return importlib.import_module(".openai", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(list(globals()) + list(_FROM_CLIENT) + ["openai_tools"])
+
 
 __all__ = ["Gate", "Decision", "GateUnreachable", "DuplicateKey", "loads_once"]
 __version__ = "0.1.0"
