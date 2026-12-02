@@ -115,6 +115,363 @@ def _cel(expr):
 
 
 
+
+# ---- a document's schema, checked natively (2.18.0) ------------------------------------------------------------------
+# A table compiled from an OpenAPI document checks a request's body against the document's schema. Written as one CEL
+# expression, a large schema is parsed once per process at its first use (about a second for Stripe's largest) and its
+# tree is kept (about 126 MB for that one): about 9.75 GB for 9,734 operations of 28 vendor tables. `{"if": "schema"}`
+# holds the schema itself and is checked here, walking the same structure the compiler writes in CEL
+# (the OpenAPI compiler's writer of JSON bodies and of form bodies), with CEL's own runtime: its types, its
+# equality and membership, `size`, `matches`, `int`, `double`, and its three-valued `&&`, `||`, `? :` (an error inside
+# `||` is absorbed by a true side, inside `&&` by a false one). The result is the one the CEL expression gives.
+NOTES_S = {"description", "title", "example", "xml", "default", "deprecated", "x-swagger-router-model", "x-github",
+           "x-github-breaking-changes", "x-multi-segment", "discriminator", "readOnly", "$schema", "$id", "$comment"}
+_INT_RANGE = {"int32": (-2 ** 31, 2 ** 31 - 1), "int64": (-2 ** 63, 2 ** 63 - 1)}
+_DECIMAL = r"^-?([0-9]+([.][0-9]*)?|[.][0-9]+)$"
+_LEAP = r"([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)"
+_DATE = (r"([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))"
+         r"|" + _LEAP + r"-02-29)")
+_DATE_TIME = (r"^" + _DATE + r"[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$")
+
+
+class _Err:
+    """A CEL error value: what the expression would hold where an operation has no result."""
+
+
+_ERR = _Err()
+
+
+class _Schema:
+    """One schema condition's check over CEL values. Every method returns a CEL `BoolType` or `_ERR`."""
+
+    def __init__(self, closed):
+        import celpy
+        from celpy import evaluation as ev
+        self.ct, self.ev, self.closed = celpy.celtypes, ev, closed
+        self.T, self.F = celpy.celtypes.BoolType(True), celpy.celtypes.BoolType(False)
+
+    # -- CEL's runtime, an error as a value
+    def call(self, fn, *a):
+        if any(x is _ERR for x in a):
+            return _ERR
+        try:
+            r = fn(*a)
+        except Exception:  # noqa: BLE001  CEL turns a failed operation into an error value
+            return _ERR
+        return _ERR if isinstance(r, Exception) else r
+
+    def eq(self, a, b):
+        return self.call(self.ev.base_functions["_==_"], a, b)
+
+    def ne(self, a, b):
+        return self.call(self.ev.base_functions["_!=_"], a, b)
+
+    def cmp(self, op, a, b):
+        return self.call(self.ev.base_functions[op], a, b)
+
+    def isin(self, a, lst):
+        return self.call(self.ev.operator_in, a, lst)
+
+    def size(self, a):
+        return self.call(self.ev.function_size, a)
+
+    def matches(self, a, pattern):
+        if not isinstance(a, self.ct.StringType):
+            return _ERR
+        return self.call(self.ev.function_matches, a, self.ct.StringType(pattern))
+
+    def to_int(self, a):
+        return self.call(self.ct.IntType, a)
+
+    def to_double(self, a):
+        return self.call(self.ct.DoubleType, a)
+
+    def lit(self, x):
+        import celpy
+        return celpy.json_to_cel(x)
+
+    def AND(self, parts):
+        """CEL `a && b && ...`: false if one is false, else an error if one is, else true. Parts are thunks."""
+        err = False
+        for p in parts:
+            v = p()
+            if v is _ERR or not isinstance(v, self.ct.BoolType):
+                err = True
+            elif not v:
+                return self.F
+        return _ERR if err else self.T
+
+    def OR(self, parts):
+        err = False
+        for p in parts:
+            v = p()
+            if v is _ERR or not isinstance(v, self.ct.BoolType):
+                err = True
+            elif v:
+                return self.T
+        return _ERR if err else self.F
+
+    def NOT(self, v):
+        if v is _ERR or not isinstance(v, self.ct.BoolType):
+            return _ERR
+        return self.F if v else self.T
+
+    def COND(self, c, a, b):
+        if c is _ERR or not isinstance(c, self.ct.BoolType):
+            return _ERR
+        return a() if c else b()
+
+    def ALL(self, e, pred):
+        """`e.all(x, pred)` over a list's items or a map's keys."""
+        if not isinstance(e, (self.ct.ListType, self.ct.MapType)):
+            return _ERR
+        return self.AND([lambda x=x: pred(x) for x in e])
+
+    def count(self, e, pred):
+        """`e.filter(w, pred).size()`: an error in any item's predicate makes the whole filter an error."""
+        if not isinstance(e, (self.ct.ListType, self.ct.MapType)):
+            return _ERR
+        n = 0
+        for w in e:
+            r = pred(w)
+            if r is _ERR or not isinstance(r, self.ct.BoolType):
+                return _ERR
+            n += bool(r)
+        return self.ct.IntType(n)
+
+    def typeis(self, e, kind):
+        k = {"map": self.ct.MapType, "list": self.ct.ListType, "string": self.ct.StringType, "int": self.ct.IntType,
+             "uint": self.ct.UintType, "double": self.ct.DoubleType, "bool": self.ct.BoolType}[kind]
+        return self.T if type(e) is k else self.F
+
+    def has(self, name, e):
+        return self.isin(self.ct.StringType(name), e)
+
+    def at(self, e, key):
+        return self.call(lambda m, k: m[k], e, key if not isinstance(key, str) else self.ct.StringType(key))
+
+    # -- the compiler's two writers, mirrored
+    def all_of(self, s, e, one):
+        rest = {k: v for k, v in s.items() if k != "allOf"}
+        subs = [lambda x=x: one(x, e) for x in s["allOf"]]
+        if set(rest) - NOTES_S:
+            subs.append(lambda: one(rest, e))
+        return self.AND(subs)
+
+    def alternatives(self, s, e, one):
+        for key in ("anyOf", "oneOf"):
+            if key in s:
+                beside = set(s) - {key, "x-stripeBypassValidation", "nullable"} - NOTES_S
+                if key == "anyOf":
+                    alt = lambda: self.OR([lambda x=x: one(x, e) for x in s[key]])  # noqa: E731
+                else:
+                    def alt():
+                        vals = [one(x, e) for x in s[key]]       # a list literal holding an error is an error
+                        if any(v is _ERR or not isinstance(v, self.ct.BoolType) for v in vals):
+                            return _ERR
+                        return self.T if sum(1 for v in vals if v) == 1 else self.F
+                if beside:
+                    rest = {k: v for k, v in s.items() if k != key}
+                    return self.AND([lambda: one(rest, e), alt])
+                return alt()
+        return None
+
+    @staticmethod
+    def wanted(s):
+        props = s.get("properties", {})
+        return [r for r in s.get("required", []) if not props.get(r, {}).get("readOnly")]
+
+    def json(self, s, e):
+        if s.get("nullable") is True:
+            rest = {k: v for k, v in s.items() if k != "nullable"}
+            return self.COND(self.eq(e, None), lambda: self.T, lambda: self.json(rest, e))
+        if "not" in s:
+            rest = {k: v for k, v in s.items() if k != "not"}
+            return self.AND([lambda: self.json(rest, e), lambda: self.NOT(self.json(s["not"], e))])
+        t, parts = s.get("type"), []
+        if "allOf" in s:
+            return self.all_of(s, e, self.json)
+        alt = self.alternatives(s, e, self.json)
+        if alt is not None:
+            return alt
+        if t == "object" or (t is None and ("properties" in s or "required" in s)):
+            def obj():
+                o = [lambda r=r: self.has(r, e) for r in self.wanted(s)]
+                if "minProperties" in s:
+                    o.append(lambda: self.cmp("_>=_", self.size(e), self.ct.IntType(int(s["minProperties"]))))
+                if "maxProperties" in s:
+                    o.append(lambda: self.cmp("_<=_", self.size(e), self.ct.IntType(int(s["maxProperties"]))))
+                for name, sub in s.get("properties", {}).items():
+                    o.append(lambda name=name, sub=sub: self.COND(self.has(name, e), lambda: self.json(sub, self.at(e, name)),
+                                                                  lambda: self.T))
+                extra = s.get("additionalProperties", True)
+                listed = self.lit(sorted(s.get("properties", {})))
+                if extra is False:
+                    o.append(lambda: self.ALL(e, lambda k: self.isin(k, listed)))
+                elif extra is not True:
+                    o.append(lambda: self.ALL(e, lambda k: self.COND(self.isin(k, listed), lambda: self.T,
+                                                                     lambda: self.json(extra, self.at(e, k)))))
+                if "propertyNames" in s:
+                    ks = {"type": "string", **s["propertyNames"]}
+                    o.append(lambda: self.ALL(e, lambda k: self.json(ks, k)))
+                return self.AND(o) if o else self.T
+            parts.append(lambda: self.COND(self.typeis(e, "map"), obj, lambda: self.F))
+        elif t == "array":
+            def arr():
+                a = []
+                if "items" in s:
+                    a.append(lambda: self.ALL(e, lambda x: self.json(s["items"], x)))
+                if "minItems" in s:
+                    a.append(lambda: self.cmp("_>=_", self.size(e), self.ct.IntType(int(s["minItems"]))))
+                if "maxItems" in s:
+                    a.append(lambda: self.cmp("_<=_", self.size(e), self.ct.IntType(int(s["maxItems"]))))
+                if s.get("uniqueItems"):          # `e.all(u, e.filter(w, w == u).size() == 1)`
+                    a.append(lambda: self.ALL(e, lambda u: self.eq(self.count(e, lambda w: self.eq(w, u)),
+                                                                   self.ct.IntType(1))))
+                return self.AND(a) if a else self.T
+            parts.append(lambda: self.COND(self.typeis(e, "list"), arr, lambda: self.F))
+        elif t == "string":
+            parts.append(lambda: self.typeis(e, "string"))
+            if s.get("format") == "date-time":
+                parts.append(lambda: self.matches(e, _DATE_TIME))
+            if "minLength" in s:
+                parts.append(lambda: self.cmp("_>=_", self.size(e), self.ct.IntType(int(s["minLength"]))))
+            if "maxLength" in s:
+                parts.append(lambda: self.cmp("_<=_", self.size(e), self.ct.IntType(int(s["maxLength"]))))
+            if "pattern" in s:
+                parts.append(lambda: self.matches(e, s["pattern"]))
+        elif t == "integer":
+            parts.append(lambda: self.OR([lambda: self.typeis(e, "int"), lambda: self.typeis(e, "uint"),
+                                          lambda: self.AND([lambda: self.typeis(e, "double"),
+                                                            lambda: self.eq(e, self.to_double(self.to_int(e)))])]))
+            if s.get("format") in _INT_RANGE:
+                lo, hi = _INT_RANGE[s["format"]]
+                parts.append(lambda: self.cmp("_>=_", self.to_double(e), self.ct.DoubleType(float(lo))))
+                parts.append(lambda: self.cmp("_<=_", self.to_double(e), self.ct.DoubleType(float(hi))))
+        elif t == "number":
+            parts.append(lambda: self.OR([lambda: self.typeis(e, "int"), lambda: self.typeis(e, "uint"),
+                                          lambda: self.typeis(e, "double")]))
+        if t in ("integer", "number"):
+            for key, op in (("minimum", "_>=_"), ("maximum", "_<=_"), ("exclusiveMinimum", "_>_"), ("exclusiveMaximum", "_<_")):
+                if key in s:
+                    parts.append(lambda key=key, op=op: self.cmp(op, self.to_double(e), self.ct.DoubleType(float(s[key]))))
+            if "multipleOf" in s:                  # `double(e) / m == double(int(double(e) / m))`
+                def steps():
+                    q = self.call(self.ev.base_functions["_/_"], self.to_double(e), self.ct.DoubleType(float(s["multipleOf"])))
+                    return self.eq(q, self.to_double(self.to_int(q)))
+                parts.append(steps)
+        if t == "boolean":
+            parts.append(lambda: self.typeis(e, "bool"))
+        elif t == "null":
+            parts.append(lambda: self.eq(e, None))
+        if "enum" in s:
+            parts.append(lambda: self.isin(e, self.lit(s["enum"])))
+        if "const" in s:
+            parts.append(lambda: self.eq(e, self.lit(s["const"])))
+        return self.AND(parts) if parts else self.T
+
+    def form(self, s, e):
+        if "allOf" in s:
+            return self.all_of(s, e, self.form)
+        alt = self.alternatives(s, e, self.form)
+        if alt is not None:
+            return alt
+        t, inner = s.get("type"), []
+        empty = self.ct.StringType("")
+        if t == "object" or (t is None and ("properties" in s or "required" in s)):
+            def obj():
+                o = []
+                for r in self.wanted(s):
+                    if self.closed:
+                        o.append(lambda r=r: self.COND(self.has(r, e), lambda: self.NOT(self.AND([
+                            lambda: self.typeis(self.at(e, r), "string"), lambda: self.eq(self.at(e, r), empty)])), lambda: self.F))
+                    else:
+                        o.append(lambda r=r: self.has(r, e))
+                for name, sub in s.get("properties", {}).items():
+                    o.append(lambda name=name, sub=sub: self.COND(self.has(name, e), lambda: self.form(sub, self.at(e, name)),
+                                                                  lambda: self.T))
+                extra = s.get("additionalProperties", True)
+                listed = self.lit(sorted(s.get("properties", {})))
+                if extra is False or ("properties" in s and "additionalProperties" not in s):
+                    o.append(lambda: self.ALL(e, lambda k: self.isin(k, listed)))
+                elif extra is not True:
+                    def free(k):
+                        f = lambda: self.form(extra, self.at(e, k))  # noqa: E731
+                        if self.closed:
+                            return self.COND(self.AND([lambda: self.typeis(self.at(e, k), "string"),
+                                                       lambda: self.eq(self.at(e, k), empty)]), lambda: self.T, f)
+                        return f()
+                    o.append(lambda: self.ALL(e, lambda k: self.COND(self.isin(k, listed), lambda: self.T, lambda: free(k))))
+                return self.AND(o) if o else self.T
+            return self.COND(self.typeis(e, "map"), obj, lambda: self.F)
+        if t == "array":
+            def arr():
+                a = []
+                if "items" in s:
+                    a.append(lambda: self.ALL(e, lambda x: self.form(s["items"], x)))
+                if "minItems" in s:
+                    a.append(lambda: self.cmp("_>=_", self.size(e), self.ct.IntType(int(s["minItems"]))))
+                if "maxItems" in s:
+                    a.append(lambda: self.cmp("_<=_", self.size(e), self.ct.IntType(int(s["maxItems"]))))
+                return self.AND(a) if a else self.T
+            return self.COND(self.typeis(e, "list"), arr, lambda: self.F)
+        if t == "string":
+            if self.closed and "" not in s.get("enum", []):
+                inner.append(lambda: self.ne(e, empty))
+            if s.get("format") == "date-time":
+                inner.append(lambda: self.matches(e, _DATE_TIME))
+            if s.get("format") == "decimal":
+                inner.append(lambda: self.matches(e, _DECIMAL))
+            if "minLength" in s:
+                inner.append(lambda: self.cmp("_>=_", self.size(e), self.ct.IntType(int(s["minLength"]))))
+            if "maxLength" in s:
+                inner.append(lambda: self.cmp("_<=_", self.size(e), self.ct.IntType(int(s["maxLength"]))))
+            if "pattern" in s:
+                inner.append(lambda: self.matches(e, s["pattern"]))
+        elif t == "integer":
+            lo, hi = _INT_RANGE.get(s.get("format"), _INT_RANGE["int64"])
+            inner.append(lambda: self.COND(self.matches(e, "^[+-]?[0-9]+$"), lambda: self.AND([
+                lambda: self.cmp("_>=_", self.to_int(e), self.ct.IntType(lo)),
+                lambda: self.cmp("_<=_", self.to_int(e), self.ct.IntType(hi))]), lambda: self.F))
+            if self.closed and s.get("format") == "unix-time":
+                inner.append(lambda: self.NOT(self.matches(e, "^-0+$")))
+        elif t == "number":
+            inner.append(lambda: self.matches(e, _DECIMAL))
+        elif t == "boolean":
+            inner.append(lambda: self.isin(e, self.lit(["true", "false"])))
+        elif t == "null":
+            inner.append(lambda: self.F)
+        if t in ("integer", "number"):
+            bounds = [lambda key=key, op=op: self.cmp(op, self.to_double(e), self.ct.DoubleType(float(s[key])))
+                      for key, op in (("minimum", "_>=_"), ("maximum", "_<=_"), ("exclusiveMinimum", "_>_"),
+                                      ("exclusiveMaximum", "_<_")) if key in s]
+            if bounds:
+                last = inner[-1]
+                inner[-1] = lambda last=last, bounds=bounds: self.COND(last(), lambda: self.AND(bounds), lambda: self.F)
+        if "enum" in s:
+            inner.append(lambda: self.isin(e, self.lit([v if isinstance(v, str) else json.dumps(v) for v in s["enum"]])))
+        if "const" in s:
+            inner.append(lambda: self.eq(e, self.lit(s["const"] if isinstance(s["const"], str) else json.dumps(s["const"]))))
+        if t is None:
+            return self.AND(inner) if inner else self.T
+        return self.COND(self.typeis(e, "string"), lambda: self.AND(inner) if inner else self.T, lambda: self.F)
+
+
+def schema_holds(c, args):
+    """`{"if": "schema", "read": "json"|"form", "closed": bool, "schema": ...}`: the body, when there is one, follows the
+    schema; the same answer as the compiler's CEL `args.body.present ? (...) : true`. An error is not a pass."""
+    import celpy
+    try:
+        a = celpy.json_to_cel(without_principal(args))       # as the CEL path builds `args`: a value it cannot hold fails
+    except Exception:  # noqa: BLE001
+        return False
+    k = _Schema(bool(c.get("closed")))
+    body = k.at(a, "body")
+    present = k.at(body, "present")
+    one = k.json if c.get("read", "json") == "json" else k.form
+    r = k.COND(present, lambda: one(c["schema"], k.at(body, "value")), lambda: k.T)
+    return r is not _ERR and isinstance(r, k.ct.BoolType) and bool(r)
+
 def _walk(value, segs):
     """The values a path names: `name.field`, `field[]` for each element of a list, `*` for each value of a mapping."""
     if not segs:
@@ -744,6 +1101,12 @@ class Gate:
             try:
                 ok = bool(_cel(c["expr"]).evaluate(self.in_cel(door, args, view)))
             except Exception:  # noqa: BLE001  an expression that cannot be evaluated does not pass
+                ok = False
+            return None if ok else c["else"].format(**{k: v for k, v in args.items() if isinstance(v, (str, int, float))})
+        if kind == "schema":                # 2.18.0: a document's schema, checked natively
+            try:
+                ok = schema_holds(c, args)
+            except Exception:  # noqa: BLE001  a schema that cannot be checked does not pass
                 ok = False
             return None if ok else c["else"].format(**{k: v for k, v in args.items() if isinstance(v, (str, int, float))})
         if kind == "retry_after_error":     # 2.12.0: the identical action after its errors, past the limit
