@@ -12,6 +12,7 @@ the caller writes the records to the log.
     rec, state = ran(table, rec, view, state)                    # the company's system confirmed the action ran
     state = release(table, rec, state)                           # it did not run: an opening it held is given back
     why, state = open_once(table, door, args, by, view, state)   # a person opens one exact action, once
+    why, state = close(table, door, fields, by, state)           # a person closes an action until they withdraw it (2.19.0)
 
 An opening is used once. When `decide` lets an action through because of an opening, the opening is held for that
 answer (`state["held"]`): a second `decide` of the same action is answered by the table alone, `ran` spends the
@@ -250,3 +251,13 @@ def open_once(table, door, args, by, view, state=None):
         if guard.down:
             return DOWN, _state(_gate(table, state))
     return why, _state(gate)
+
+
+def close(table, door, fields, by, state=None):
+    """A person closes an action (2.19.0): every action of `door` whose arguments hold all of `fields` does not
+    pass until the closing is withdrawn. (None when closed, else the fixed reason; the gate's state). Nothing of the
+    company's system is asked: a closing only takes away."""
+    gate = _gate(table, state)
+    why = gate.close(door, dict(fields) if isinstance(fields, dict) else fields, by=by)
+    return why, _state(gate)
+

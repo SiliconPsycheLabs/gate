@@ -173,6 +173,8 @@ def problems(table):
             out.append(f"{name}: a door has one of \"requires\", \"closed\", \"language\", not {' and '.join(ways)}")
         if "closed" in d and (not isinstance(d["closed"], str) or not d["closed"].strip()):
             out.append(f"{name}: \"closed\" is the reason given to the agent")
+        if "manual" in d and ("closed" in d or not isinstance(d["manual"], str) or not d["manual"].strip()):
+            out.append(f"{name}: \"manual\" is the reason given to the agent while a person does the action, and a closed door is not also manual")
         if "language" in d and d.get("arg") != "*" and d.get("arg") not in form:
             out.append(f"{name}: a language door names in \"arg\" the field that holds the text")
         if not isinstance(d.get("requires", []), list):
@@ -254,8 +256,8 @@ def never_pass(table):
     door of the same circle brings about (pay an invoice only when its order is shipped, ship the order only when its
     invoice is paid). A needed state is there to start with when no door moves records of its kind, when no door
     brings a record to it (the company sets it), or when the table names it in "given_states"; otherwise it is there
-    once a door that can pass brings a record to it. A closed door opens only by a person and is left out."""
-    doors = {n: d for n, d in table.get("doors", {}).items() if isinstance(d, dict) and "closed" not in d}
+    once a door that can pass brings a record to it. A closed or manual door opens only by a person and is left out."""
+    doors = {n: d for n, d in table.get("doors", {}).items() if isinstance(d, dict) and "closed" not in d and not d.get("manual")}
     made = {}                                            # (kind, state) -> the doors that bring a record to it
     for n, d in doors.items():
         m = d.get("moves_to")

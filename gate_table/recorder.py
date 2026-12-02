@@ -247,13 +247,15 @@ class SentView(RecordedView):
 
 
 def state_of(gate):
-    """The gate's own state, as JSON: only what is not empty. It is the openings and nothing else: the gate keeps
+    """The gate's own state, as JSON: only what is not empty. It is the openings and the closings a person made, and nothing else: the gate keeps
     no memory of a session (no counter, no switch, no bound value, no sum of rows, no open transaction)."""
     s = {}
     if gate.one_shot:
         s["one_shot"] = list(gate.one_shot)
     if gate.task_open:
         s["task_open"] = sorted(gate.task_open)
+    if getattr(gate, "closings", None):
+        s["closings"] = list(gate.closings)
     return s
 
 
@@ -262,6 +264,7 @@ def restore(gate, state):
     state = state or {}
     gate.one_shot = list(state.get("one_shot", []))
     gate.task_open = set(state.get("task_open", []))
+    gate.closings = list(state.get("closings", []))
     return gate
 
 
@@ -308,8 +311,12 @@ class RecordingGate(Gate):
             return f"{door}:definition"
         if getattr(self, "_principal_stop", False):
             return f"{door}:principal"
+        if (getattr(self, "_stopper", None) or {}).get("closing") is True:
+            return f"{door}:closing"
         if "closed" in d and door not in self.task_open:
             return d.get("rule") or f"{door}:closed"
+        if d.get("manual") and door not in self.task_open and getattr(self, "_stopper", None) is d:
+            return d.get("rule") or f"{door}:manual"
         if self._unread:
             return f"{door}:reader"
         failed = getattr(self, "_stop_op", self._failed_op)   # the engine names the refusal that decided

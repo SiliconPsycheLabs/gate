@@ -4,7 +4,9 @@ Nothing about a company is written here. A table lists the doors (the menu). A d
 types) and either `closed` (a fixed reason) or `requires`: a list of conditions, all of which must hold. A
 condition is one of a small fixed set of kinds; each carries the reason given when it fails. The engine reads the
 state of a record from the company's system through `view` (it does not keep it), and keeps for itself only
-openings. The gate keeps no memory of a session.
+openings and the closings a person made (2.19.0). The gate keeps no memory of a session.
+A door may also be `manual` (2.19.0): a fixed reason, like `closed`, kept beside its conditions, so a person does the
+action (opens it once) until the door is made automatic again.
 
     gate = Gate(table)
     why = gate.decide(door, args, view)        # None: passes; a string: does not pass, with the fixed reason
@@ -81,6 +83,9 @@ NO_TASK = "no task is declared for this session: under the task contract nothing
 # replies, an agent with no form of its own sends nothing back. The caller then gets REPLY_REFUSED and nothing of it.
 REPLY_TYPES = ("boolean", "number", "integer", "id", "text")
 REPLY_REFUSED = "the reply of {agent} did not pass the gate: {why}"
+# 2.19.0: a person closed this action (one exact action, or every action of a door on one record) from the
+# console, for instance to call back a payment during its window. It does not pass until the person withdraws it.
+CLOSED_BY_PERSON = "a person closed this action: it does not pass until they withdraw the closing"
 _ID = __import__("re").compile(r"[A-Za-z0-9._:/-]{1,64}")
 TASK_KEYS = ("hosts", "credentials", "send_to", "doors", "parties", "agents")
 TASK_LISTS = ("credentials", "send_to", "doors", "agents")
@@ -553,6 +558,7 @@ class Gate:
         # is in the company's objects and comes from the view. Only the owner's openings are the gate's own.
         self.one_shot = []          # exact actions opened once by the owner
         self.task_open = set()      # doors opened for the task
+        self.closings = []          # actions a person closed (2.19.0): [door, fields] as JSON, every field must match
         self._bound = (None, None)
         self._cel_ctx = (None, None)
         self._lock = None           # the lock of the rule that stopped the last action
@@ -572,6 +578,65 @@ class Gate:
                 return f"opening refused: this rule is opened by {', '.join(sorted(may))}"
         self.one_shot.append(json.dumps([door, args], sort_keys=True))
         return None
+
+    def close(self, door, fields, by=None):
+        """A person closes an action (2.19.0): every action of `door` whose arguments hold all of `fields`
+        (all the fields: one exact action; the field that names a record: every action of the door on that record)
+        does not pass until the closing is withdrawn. With `by` (a role), the door's lock must name it in `close`, or
+        in `open` when the lock has no `close`. None when closed, else the fixed reason."""
+        d = self.doors.get(door)
+        if not isinstance(d, dict):
+            return "this function is not in the menu"
+        if not isinstance(fields, dict) or not fields:
+            return "a closing names at least one field of the action; to stop a whole function, make it manual"
+        form = d.get("form", {})
+        extra = sorted(k for k in fields if k not in form)
+        if extra:
+            return "field not in the function's form: " + ", ".join(extra)
+        got = {}
+        for k, v in fields.items():
+            why = self._one_field(k, form[k], v)
+            if isinstance(why, str) and why.startswith("\0"):
+                return why[1:]
+            got[k] = why
+        if by is not None:
+            lock = self.t.get("locks", {}).get(d.get("lock"), {}) if d.get("lock") else {}
+            may = set(lock.get("close", lock.get("open", []))) | {"owner"}
+            if by not in may:
+                return f"closing refused: this function is closed by {', '.join(sorted(may))}"
+        key = json.dumps([door, got], sort_keys=True)
+        if key not in self.closings:
+            self.closings.append(key)
+        return None
+
+    @staticmethod
+    def _one_field(k, typ, v):
+        """One field brought to its form type, as `form` does; a reason starts with NUL."""
+        if typ == "number":
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return f"\0{k} must be a number"
+        if typ == "integer":
+            if isinstance(v, bool) or not (isinstance(v, int) or str(v).strip().lstrip("-").isdigit()):
+                return f"\0{k} must be a whole number"
+            return int(v)
+        if typ == "object":
+            return v if isinstance(v, dict) else f"\0{k} must be an object"
+        if typ == "list":
+            return v if isinstance(v, list) else f"\0{k} must be a list"
+        return str(v).strip()
+
+    def closed_by_person(self, door, args):
+        """Whether a closing a person made holds this action (every field it names, equal)."""
+        for key in self.closings:
+            try:
+                cd, fields = json.loads(key)
+            except (TypeError, ValueError):
+                continue
+            if cd == door and isinstance(fields, dict) and fields and all(k in args and args[k] == v for k, v in fields.items()):
+                return True
+        return False
 
     def open_for_task(self, door):
         self.task_open.add(door)
@@ -685,11 +750,17 @@ class Gate:
             if why:
                 self._lock, self._stop_op, self._stopper = None, None, {"contract": True}
                 return why
+        if self.closings and self.closed_by_person(door, args):    # 2.19.0: before any opening, nothing opens it
+            self._lock, self._stop_op, self._stopper = None, None, {"closing": True}
+            return CLOSED_BY_PERSON
         if json.dumps([door, args], sort_keys=True) in self.one_shot:
             return None
         if "closed" in d and door not in self.task_open:
             self._stopper = d
             return d["closed"]
+        if d.get("manual") and door not in self.task_open:     # 2.19.0: a person does it, its conditions stay written
+            self._stopper = d
+            return d["manual"]
         # Planted values first, before any language is read: a call that carries one stops here, so the log names
         # this condition and not whatever a reader would have said about the same text.
         for c in self._every(door) + d.get("requires", []):
