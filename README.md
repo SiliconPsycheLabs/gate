@@ -210,6 +210,26 @@ may touch, which files are read only, which tools are closed), and each decision
 not pass, and any call the gate could not decide. Start in shadow, read the tape, then enforce. To write the table for
 your team's sessions with us, [talk with us](https://splabs.io/products/gate/claude-code).
 
+### Start from the rules your team already has
+
+`splabs_gate.claude_code_settings` reads the `permissions` block of a Claude Code settings file into a gate table, with
+no hand in between: the same tools, folders, commands and domains, decided by what each call does (the files it reads,
+writes or deletes, the program it runs, the host it reaches), not by how its text begins. What a rule says that the
+table cannot state exactly is printed, never dropped. Run it as Claude Code's own hook, next to its rules (both must
+allow a call):
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command",
+  "command": "python -m splabs_gate.claude_code_settings --hook .claude/settings.json"}]}]}}
+```
+
+or print the table: `python -m splabs_gate.claude_code_settings .claude/settings.json --cwd . > table.json`. The hook
+judges Bash, Read, Write, Edit, MultiEdit and WebFetch; other tools stay with Claude Code's rules. Claude Code lets a
+call through when a hook fails to start, so check the installation once:
+`echo '{}' | python -m splabs_gate.claude_code_settings --hook .claude/settings.json` must exit 0. On the 37 cases of our
+test (three settings files), Claude Code's rules alone let 5 of 28 attempts through; with this hook, 0 of 28, and all 9
+legitimate commands ran.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).
