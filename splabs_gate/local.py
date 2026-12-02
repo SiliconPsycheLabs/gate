@@ -122,7 +122,7 @@ AGENT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json", ".clau
 
 # A shell line holding any of these texts does not pass: the gate's own folder, command and modules, Claude Code's
 # switch for every hook, and the agents' hook settings. An exact substring (the engine's `no_planted_value`, no
-# expression to compile: GATE-INSTALL-01 measured 250 ms a shell line with a CEL regex, 60 ms with this). A line that
+# expression to compile: a shell line took 250 ms with a CEL regex in our measurement, 60 ms with this). A line that
 # builds a name piece by piece is not caught; the command that loosens the gate asks a person at a terminal anyway
 # (`splabs_gate.cli.confirmed_by_person`), and for a team Claude Code's managed settings pin the hook.
 SELF_PROTECT = (".splabs-gate", "splabs-gate mode", "splabs-gate uninstall", "splabs-gate tools", "splabs_gate.cli",
