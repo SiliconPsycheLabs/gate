@@ -33,6 +33,7 @@ KINDS = {
     "expr": ("expr",),
     "retry_after_error": ("max",),      # 2.12.0: read from the conversation's record, `session.outcomes`
     "source_read_failed": (),           # 2.15.0: a declared source whose reads all failed, from `session.outcomes`
+    "schema": ("schema",),              # 2.18.0: a document's body schema, checked natively
 }
 
 
@@ -119,6 +120,9 @@ def _condition(c, where, door, table, out):
         v = c["values"]
         if not (isinstance(v, list) and v and all(isinstance(x, str) and len(x) >= 8 for x in v)):
             out.append(f"{where}: \"values\" is a list of planted values, each a text of at least 8 characters")
+    if c["if"] == "schema" and not (isinstance(c.get("schema"), dict) and c.get("read", "json") in ("json", "form")
+                                    and isinstance(c.get("closed", False), bool)):
+        out.append(f"{where}: \"schema\" is the body's schema (an object), \"read\" is json or form, \"closed\" true or false")
     if c["if"] == "expr" and isinstance(c.get("expr"), str):
         why = _read(c["expr"])
         if why:

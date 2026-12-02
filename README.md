@@ -230,6 +230,22 @@ call through when a hook fails to start, so check the installation once:
 test (three settings files), Claude Code's rules alone let 5 of 28 attempts through; with this hook, 0 of 28, and all 9
 legitimate commands ran.
 
+### Start from a gateway's policy
+
+`splabs_gate.agentgateway_policy` reads an agentgateway MCP policy (`mcpAuthorization` rules on the tool's name,
+`mcpGuardrails` expression processors) into a gate table: a path prefix becomes a folder the path reader resolves (so
+`/data/../etc/passwd` is outside `/data`), a recipient domain a domain the mail reader checks in every recipient (in any
+case), a tool named alone in a guardrail a closed door, any other guardrail a condition decided as written. A policy
+never names the addresses mail is sent from, which the mail reader reads: give them to the import.
+
+```
+python -m splabs_gate.agentgateway_policy config.yaml bot@yourcompany.example > table.json
+```
+
+What a rule says that the table cannot state exactly is printed, never dropped. On the eight calls of our test, the
+guardrails policy read by agentgateway itself let 2 of 5 attempts through and refused 1 of 3 legitimate calls; imported,
+0 of 5 and 3 of 3.
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).
