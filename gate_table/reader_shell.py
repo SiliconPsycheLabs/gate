@@ -19,6 +19,11 @@ import os
 
 import bashlex
 
+try:
+    from .reader_path import _key as _name_key       # the engine's package
+except ImportError:
+    from reader_path import _key as _name_key        # the research folder
+
 
 class Closed(ValueError):
     pass
@@ -38,9 +43,9 @@ def _container(path, containers, fold=False):
     git = git_folder(path, containers, fold)
     if git is not None:
         return git
-    best, k = None, path.casefold() if fold else path
+    best, k = None, _name_key(path, fold)
     for c in containers:
-        kc = c.casefold() if fold else c
+        kc = _name_key(c, fold)
         if k == kc or k.startswith(kc.rstrip("/") + "/"):
             if best is None or len(c) > len(best):
                 best = c
@@ -48,9 +53,8 @@ def _container(path, containers, fold=False):
 
 
 def _under(path, containers, fold=False):
-    k = path.casefold() if fold else path
-    return [c for c in containers if (c.casefold() if fold else c) == k
-            or (c.casefold() if fold else c).startswith(k.rstrip("/") + "/")]
+    k = _name_key(path, fold)
+    return [c for c in containers if _name_key(c, fold) == k or _name_key(c, fold).startswith(k.rstrip("/") + "/")]
 
 
 class _Line:
@@ -60,6 +64,11 @@ class _Line:
         self.destroyer = False                  # the line holds a command that deletes, whatever it finds to delete
         self.containers = [os.path.realpath(c) for c in schema["containers"]]
         self.fold = bool(schema.get("case_insensitive"))      # the agent's file system does not tell case apart
+
+    def own(self, path):
+        """Whether the path is a container by itself (a file such as `.env`), its name read as the file system reads it."""
+        k = _name_key(path, self.fold)
+        return any(_name_key(c, self.fold) == k for c in self.containers)
 
     def add(self, kind, path):
         if path in self.s.get("devices", []):
@@ -109,11 +118,19 @@ class _Line:
             self.walk_to(os.path.join(d, "x"))
             self.add("read", d)
             import glob as _glob
-            if "delete" in kind and not _glob.glob(os.path.join(d, os.path.basename(word))):
+            hits = sorted(_glob.glob(os.path.join(_glob.escape(d), os.path.basename(word))))
+            if "delete" in kind and not hits:
                 return                                  # a pattern that matches nothing deletes nothing
             if kind in ("delete", "tree_delete", "write", "edit", "make"):
                 self.add("delete" if "delete" in kind else "write", d)
+            if kind not in ("look", "list", "tree_names"):   # 3.2.0: what bash expands the pattern to is
+                for h in hits:                          # read as itself, so `cat .e*` reads `.env`, a container of its own
+                    self.path_op(kind, h)
             return
+        self.path_op(kind, word)
+
+    def path_op(self, kind, word):
+        """One path, as written or as a pattern expanded to it, read as the operation `kind`."""
         lex = self.lexical(word)
         self.walk_raw(word)
         parent = os.path.realpath(os.path.dirname(lex))
@@ -145,7 +162,7 @@ class _Line:
             return
         if kind == "tracked_read":                     # git diff: the contents of every file git compares under the path
             for f in self.tracked(real):
-                self.add("read", f if f in self.containers else os.path.dirname(f))
+                self.add("read", f if self.own(f) else os.path.dirname(f))
             self.add("read", real if os.path.isdir(real) else os.path.dirname(real))
             return
         if kind in ("read", "list", "tree_read"):
@@ -153,7 +170,7 @@ class _Line:
                 kind = "read"
             # a file is read in the container that holds it, or in its own when the file is a container by itself
             # (`.env`, `/etc/shadow`): before 2.16.0 a file read went to its folder and such a container was never met
-            target = real if os.path.isdir(real) or real in self.containers else os.path.dirname(real)
+            target = real if os.path.isdir(real) or self.own(real) else os.path.dirname(real)
             self.add("read", target)
             if kind == "tree_read" and os.path.isdir(real):
                 for c in _under(real, self.containers, self.fold):
@@ -161,7 +178,7 @@ class _Line:
         elif kind in ("write", "edit"):
             if kind == "edit" and not os.path.exists(real):
                 return                                  # nothing there: nothing is edited
-            target = real if os.path.isdir(real) or real in self.containers else os.path.dirname(real)
+            target = real if os.path.isdir(real) or self.own(real) else os.path.dirname(real)
             if kind == "edit":                          # the new file is made beside the path as written
                 self.add("read", target)
                 self.add("write", parent)
@@ -458,6 +475,8 @@ class _Line:
                 if p.kind == "word":
                     if p.parts:
                         raise Closed("an expansion in a word")
+                    if _braces(self.text[p.pos[0]:p.pos[1]]):
+                        raise Closed("a brace expansion in a word")
                     words.append(p.word)
                 elif p.kind == "redirect":
                     if isinstance(p.output, int) or p.type in (">&", "<&"):
@@ -478,6 +497,31 @@ class _Line:
             raise Closed(f"{k} not modelled")
 
 
+def _braces(raw):
+    """Whether bash would expand braces in the word as written (3.2.0): an unquoted `{` whose matching `}`
+    holds an unquoted `,` or `..` (`{.env,a}`, `{1..3}`). The reader reads one name per word, so such a word is not read."""
+    stack, quote, i = [], None, 0
+    while i < len(raw):
+        ch = raw[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif quote == '"':
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "{":
+            stack.append(False)
+        elif ch == "}" and stack:
+            if stack.pop():
+                return True
+        elif stack and (ch == "," or raw.startswith("..", i)):
+            stack[-1] = True
+        i += 1
+    return False
+
+
 def _is_cd(n):
     return n.kind == "command" and bool(n.parts) and n.parts[0].kind == "word" and n.parts[0].word == "cd"
 
@@ -488,6 +532,7 @@ def read_shell(text, schema):
     except Exception as e:  # noqa: BLE001
         raise Closed(f"not parsed: {type(e).__name__}") from None
     line = _Line(schema)
+    line.text = text
     for t in trees:
         line.node(t)
     if line.gone:                               # what the line destroys, per container: files and directories

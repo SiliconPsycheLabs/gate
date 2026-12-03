@@ -7,6 +7,10 @@ Settings, each also a keyword of `Gate(...)`:
   GATE_SESSION  one name for every action of one task (default: one per process)
   GATE_AGENT    the agent's name, as it appears on the tape
   GATE_PRINCIPAL whose the calls are, as JSON: {"tenant": "acme", "credential": "crm-ro"} (optional, gate 2.13.0)
+  GATE_RUN_LABEL a label for this run, written on each line of the tape so the console finds the run (optional);
+                 never read to decide
+Every answer names its line of the tape: `Decision.ref` (pasted into the console's search it finds the line) and
+`Decision.action_id` (the row's number in the console), when the gate gave them.
 The principal is set here, by the company's side, never by the model: a `_principal` field inside a tool call's
 arguments is dropped and this one is sent in its place, so an agent cannot swap the tenant or the credential it acts
 for. The gate makes it part of the action: an opening given for one principal does not pass for another.
@@ -59,10 +63,16 @@ class Decision:
     rule: str = ""
     ref: str = ""
     raw: dict = field(default_factory=dict)
+    action_id: Optional[int] = None
 
     def message(self) -> str:
         """What the agent reads when the action does not pass."""
         return f"DENIED by the gate (rule {self.rule}): {self.reason}" if not self.passes else ""
+
+    def found_as(self) -> str:
+        """The decision's reference on the tape, for a reply a person reads: ` [gate ref <ref>]`, or nothing when the
+        gate gave none (it could not be reached, the request was refused)."""
+        return f" [gate ref {self.ref}]" if self.ref else ""
 
 
 def _urllib_transport(url: str, token: str, timeout: float):
@@ -90,8 +100,9 @@ class Gate:
     def __init__(self, table: Optional[str] = None, session: Optional[str] = None, agent: Optional[str] = None,
                  url: Optional[str] = None, token: Optional[str] = None, timeout: float = 10.0,
                  fail_closed: bool = True, transport: Optional[Callable[[str, dict], tuple[int, Any]]] = None,
-                 principal: Optional[dict] = None):
+                 principal: Optional[dict] = None, run: Optional[str] = None):
         self.table = table or os.environ.get("GATE_TABLE", "")
+        self.run = (run if run is not None else os.environ.get("GATE_RUN_LABEL", "")).strip()[:120]
         if not self.table:
             raise ValueError("name the rules table: Gate(table=...) or GATE_TABLE")
         self.session = session or os.environ.get("GATE_SESSION") or f"s-{uuid.uuid4().hex[:12]}"
@@ -113,6 +124,8 @@ class Gate:
         if who:
             args[PRINCIPAL] = dict(who)
         body = {"table": self.table, "session": self.session, "agent": self.agent, "tool": tool, "args": args}
+        if self.run:
+            body["run"] = self.run
         try:
             status, r = self._send(f"{BASE}/decide", body)
         except GateUnreachable as e:
@@ -122,7 +135,9 @@ class Gate:
         if status != 200 or not isinstance(r, dict):
             detail = r.get("detail") if isinstance(r, dict) else r
             return Decision(False, f"the gate refused the request (HTTP {status}): {detail}", "request")
-        return Decision(bool(r.get("passes")), r.get("reason", ""), r.get("rule", ""), r.get("ref", ""), r)
+        aid = r.get("action_id")
+        return Decision(bool(r.get("passes")), r.get("reason", ""), r.get("rule", ""), r.get("ref", ""), r,
+                        aid if isinstance(aid, int) and not isinstance(aid, bool) else None)
 
     def ran(self, d: Decision, result: Optional[str] = None) -> None:
         """The passed action ran. Best effort: the decision is already on the tape."""

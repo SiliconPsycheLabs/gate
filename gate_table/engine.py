@@ -1455,7 +1455,9 @@ def _url_path(path):
 
 
 def filter_value(kind, v):
-    """The value as the filter compares it: text; (host,); (local, host); (host, path). None: not read."""
+    """The value as the filter compares it: text; (host,); (local, host); (host, path, query). None: not read.
+    For an address (3.2.0) the host carries its port when the address names one that is not the scheme's
+    own (`docs.example.com:8443`), and the query is read once decoded like the path."""
     if kind == "text":
         if isinstance(v, bool) or not isinstance(v, (str, int, float)):
             return None
@@ -1472,11 +1474,33 @@ def filter_value(kind, v):
     if kind == "url":
         try:
             host, path = _where(v)
+            port, query = _port_query(v)
         except ValueError:
             return None
-        p = _url_path(path)
-        return (host, p) if p is not None else None
+        p, q = _url_path(path), _url_query(query)
+        if p is None or q is None:
+            return None
+        return (host if port is None else f"{host}:{port}", p, q)
     return None
+
+
+def _port_query(text):
+    """The port an address names when it is not its scheme's own (None otherwise), and its query as written."""
+    from urllib.parse import urlsplit
+    u = urlsplit(text)
+    port = u.port                                    # ValueError for a port that is not a number in range
+    if port == {"http": 80, "https": 443}.get(u.scheme.lower()):
+        port = None
+    return port, u.query
+
+
+def _url_query(query):
+    """The query read once decoded, as the path is; None when it hides an escape that a second decoding would read."""
+    from urllib.parse import unquote_plus
+    once = unquote_plus(query)
+    if "%" in once and once != unquote_plus(once):
+        return None
+    return once
 
 
 def _filter_pattern(kind, pattern):
@@ -1486,8 +1510,12 @@ def _filter_pattern(kind, pattern):
         local, _, dom = pattern.rpartition("@")
         return (local, dom.strip().rstrip(".").lower())
     if kind == "url":
-        host, slash, path = pattern.partition("/")
-        return (host.strip().rstrip(".").lower(), "/" + path if slash else "*")
+        # 3.2.0: `host[:port]/path?query`. A host that names no port allows an address on its scheme's own port only
+        # and denies it on every port (`filter_holds`);
+        # with no `?` the query is not read (any query), with `?` it must match what follows (`?` alone: no query).
+        rest, mark, query = pattern.partition("?")
+        host, slash, path = rest.partition("/")
+        return (host.strip().rstrip(".").lower(), "/" + path if slash else "*", query if mark else "*")
     return (pattern,)
 
 
@@ -1508,7 +1536,10 @@ def filter_holds(c, args, landing=None):
                 return False                    # a line the gate cannot read lets nothing through
             (word, pattern), = line.items()
             pat = _filter_pattern(kind, str(pattern))
-            if len(pat) == len(got) and all(_wild(p, g) for p, g in zip(pat, got)):
+            seen = got
+            if kind == "url" and word == "deny" and ":" not in pat[0]:   # 3.2.0: a deny that names no port denies on
+                seen = (got[0].rsplit(":", 1)[0],) + tuple(got[1:])      # every port; an allow, on the scheme's own only
+            if len(pat) == len(seen) and all(_wild(p, g) for p, g in zip(pat, seen)):
                 verdict = word == "allow"
                 break
         if not verdict:
