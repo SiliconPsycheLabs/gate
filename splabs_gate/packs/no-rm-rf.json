@@ -1,0 +1,62 @@
+{
+ "name": "no-rm-rf",
+ "version": 1,
+ "licence": "free",
+ "description": "No recursive delete of an absolute path, the home folder, the parent folder or everything: the agent deletes with a relative path inside the project.",
+ "ops": {
+  "claude-code": [
+   {
+    "op": "block_text",
+    "id": "no_rm_rf",
+    "texts": [
+     "rm -rf /",
+     "rm -rf ~",
+     "rm -fr /",
+     "rm -fr ~",
+     "rm -rf $HOME",
+     "rm -rf ..",
+     "rm -rf *",
+     "rm -Rf /",
+     "rm -Rf ~"
+    ],
+    "reason": "a recursive delete of an absolute path, home, the parent or everything: use a relative path inside the project, or the person runs it"
+   }
+  ],
+  "codex": [
+   {
+    "op": "block_text",
+    "id": "no_rm_rf",
+    "texts": [
+     "rm -rf /",
+     "rm -rf ~",
+     "rm -fr /",
+     "rm -fr ~",
+     "rm -rf $HOME",
+     "rm -rf ..",
+     "rm -rf *",
+     "rm -Rf /",
+     "rm -Rf ~"
+    ],
+    "reason": "a recursive delete of an absolute path, home, the parent or everything: use a relative path inside the project, or the person runs it"
+   }
+  ],
+  "openclaw": [
+   {
+    "op": "block_text",
+    "id": "no_rm_rf",
+    "texts": [
+     "rm -rf /",
+     "rm -rf ~",
+     "rm -fr /",
+     "rm -fr ~",
+     "rm -rf $HOME",
+     "rm -rf ..",
+     "rm -rf *",
+     "rm -Rf /",
+     "rm -Rf ~"
+    ],
+    "reason": "a recursive delete of an absolute path, home, the parent or everything: use a relative path inside the project, or the person runs it"
+   }
+  ]
+ }
+}

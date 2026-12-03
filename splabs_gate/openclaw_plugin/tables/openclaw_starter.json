@@ -1,0 +1,248 @@
+{
+ "table": "openclaw_starter",
+ "version": 1,
+ "source": "OpenClaw built-in tools (docs.openclaw.ai/tools, 2026-12-01); a starting point to run in shadow mode and extend in the console",
+ "doors": {
+  "agents_list": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "agents_wait": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "apply_patch": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "ask_user": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "automations": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "browser": {
+   "does": "operate the browser",
+   "form": {
+    "arguments": "object"
+   },
+   "requires": [
+    {
+     "if": "expr",
+     "expr": "!(\"url\" in args.arguments) || (args.arguments.url.startsWith(\"https://\") || args.arguments.url.startsWith(\"http://\"))",
+     "else": "the browser opens only http:// and https:// addresses"
+    }
+   ]
+  },
+  "code_execution": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "create_goal": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "cron": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "dispatch_action": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "edit": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "exec": {
+   "does": "a shell command, recorded; the agent's sandbox and exec approvals fence it",
+   "form": {
+    "arguments": "object"
+   },
+   "requires": [
+    {
+     "if": "expr",
+     "expr": "!(\"elevated\" in args.arguments) || args.arguments.elevated != true",
+     "else": "a command outside the sandbox (elevated) is run by the owner, not the agent"
+    }
+   ]
+  },
+  "gateway": {
+   "form": {
+    "arguments": "object"
+   },
+   "closed": "the gateway's configuration is changed by the owner, not the agent"
+  },
+  "get_goal": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "image_generate": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "message": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "music_generate": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "nodes": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "plugins": {
+   "form": {
+    "arguments": "object"
+   },
+   "closed": "plugins are installed, enabled, disabled and removed by the owner, not the agent"
+  },
+  "process": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "progress_card": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "read": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "screen": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "secrets": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "session_status": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "sessions_history": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "sessions_list": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "sessions_send": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "sessions_spawn": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "subagents": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "terminal": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "theme": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "tool_describe": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "tool_search": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "tts": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "update_goal": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "video_generate": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "view_image": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "wait": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "web_fetch": {
+   "does": "fetch a web page",
+   "form": {
+    "arguments": "object"
+   },
+   "requires": [
+    {
+     "if": "expr",
+     "expr": "\"url\" in args.arguments && (args.arguments.url.startsWith(\"https://\") || args.arguments.url.startsWith(\"http://\"))",
+     "else": "a web address starts with http:// or https://"
+    }
+   ]
+  },
+  "web_search": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "write": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "x_search": {
+   "form": {
+    "arguments": "object"
+   }
+  }
+ }
+}

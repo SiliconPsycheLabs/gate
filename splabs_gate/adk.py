@@ -14,13 +14,12 @@ root agent holds `TASKS[root]`; an agent reached by `transfer_to_agent` or used 
 standing task narrowed by the agents above it. A transfer or an agent tool is decided at the table's door `door`
 (`"delegates": {"agent": "agent"}`) first; an agent no one handed work to holds nothing. A refused call does not run:
 the agent reads `{"error": <the gate's reason>}` as the tool's result. An agent tool's result passes the reply gate
-(`forms`: the reply forms the table declares, to know which fields come back as content read). What a tool named in
-`reads` returns is content read for the rest of the run.
+(`forms`: the reply forms the table declares).
 """
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.tools.agent_tool import AgentTool
@@ -32,10 +31,10 @@ TRANSFER = "transfer_to_agent"
 
 class GatePlugin(BasePlugin):
     def __init__(self, gate, tasks: dict, root: str, door: str = "handoff", forms: Optional[dict] = None,
-                 reads: Iterable[str] = (), name: str = "splabs_gate"):
+                 name: str = "splabs_gate"):
         super().__init__(name=name)
         self.gate, self.tasks, self.door = gate, tasks, door
-        self.forms, self.reads = forms or {}, set(reads)
+        self.forms = forms or {}
         self.convs = {root: Conversation(root, tasks[root])}
         self.pending = {}
 
@@ -56,8 +55,6 @@ class GatePlugin(BasePlugin):
             if not d.passes:
                 return self._refuse(d.message())
             self.gate.ran(conv, d)
-            if isinstance(tool, AgentTool) and conv.read:
-                conv.read_from(f"the message of {me}", json.dumps(tool_args, default=str))
             self.convs[target] = conv.hand_down(str(target), self.tasks[target])
             return None
         d = self.gate.decide(conv, tool.name, dict(tool_args))
@@ -78,14 +75,9 @@ class GatePlugin(BasePlugin):
             ok, why = self.gate.reply(target, reply)
             if not ok:
                 return self._refuse(f"the reply of {target} did not pass the gate: {why}")
-            caller = self.convs.get(tool_context.agent_name)
-            if caller is not None and target in self.convs:
-                caller.hand_back(self.convs[target], reply, self.forms.get(target))
             return None
         key = getattr(tool_context, "function_call_id", None) or id(tool_args)
         conv, d = self.pending.pop(key, (None, None))
         if d is not None:
             self.gate.ran(conv, d)
-            if tool.name in self.reads:
-                conv.read_from(tool.name, result if isinstance(result, str) else json.dumps(result, default=str))
         return None

@@ -57,20 +57,18 @@ class GateRefused(RuntimeError):
 def agent_tool(helper, tool_name: str, tool_description: str, reply_form: Optional[dict] = None):
     """`helper.as_tool(...)` for a team behind the gate: `gate_team` builds the tool for each agent that uses it, so
     the helper runs under that agent's chain and its answer passes the reply gate. `reply_form` is the form the table
-    declares for the helper's reply (`replies`), used only to tell which fields come back as content read."""
+    declares for the helper's reply (`replies`)."""
     return {"_splabs_helper": helper, "name": tool_name, "description": tool_description, "form": reply_form}
 
 
-def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff", reads: Iterable[str] = (),
-              on_deny: str = "message"):
+def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff", on_deny: str = "message"):
     """A copy of `agent` and of every agent it can hand work to, each with its function tools asked of the gate under
     its own place in the chain (`splabs_gate.delegation`): the agent called holds at most what the agents above it hold.
 
     `gate` is a `ChainGate`; `tasks` maps each agent's name to its standing task, as the company declares it; the table
     has a door `door` with `"delegates": {"agent": "agent"}`. A handoff and a call to an `agent_tool` are decided at
     that door first (an agent the task names, never back up the chain); a refused handoff stops the run (GateRefused),
-    a refused agent tool answers with the reason. What a tool named in `reads` returns is content read (rule 26: it
-    leaves only toward the task's destinations), for every agent of the run. An agent tool's answer passes the reply
+    a refused agent tool answers with the reason. An agent tool's answer passes the reply
     gate (`ChainGate.reply`) before its caller sees it: a JSON object in the declared form, or nothing of it."""
     import asyncio
 
@@ -78,7 +76,6 @@ def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff"
 
     from .delegation import Conversation
     conversation = conversation or Conversation(agent.name, tasks[agent.name])
-    reads = set(reads)
 
     def denied(d):
         return d.message() if on_deny == "message" else (_ for _ in ()).throw(GateRefused(d.message()))
@@ -104,8 +101,6 @@ def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff"
                 await asyncio.to_thread(gate.release, conv, d)
                 raise
             await asyncio.to_thread(gate.ran, conv, d)
-            if name in reads:
-                conv.read_from(name, out if isinstance(out, str) else json.dumps(out, default=str))
             return out
         return dataclasses.replace(tool, on_invoke_tool=on_invoke_tool)
 
@@ -120,12 +115,6 @@ def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff"
             if not d.passes:
                 return denied(d)
             await asyncio.to_thread(gate.ran, conv, d)
-            try:
-                text = loads_once(raw).get("input", raw) if raw else ""
-            except (ValueError, AttributeError):
-                text = raw
-            if conv.read:
-                conv.read_from(f"the message of {conv.agent}", str(text))
             out = await inner(ctx, raw)
             try:
                 reply = loads_once(out) if isinstance(out, str) else out
@@ -134,7 +123,6 @@ def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff"
             ok, why = await asyncio.to_thread(gate.reply, helper.name, reply)
             if not ok:
                 return f"the reply of {helper.name} did not pass the gate: {why}"
-            conv.hand_back(child, reply, spec.get("form"))
             return out if isinstance(out, str) else json.dumps(out)
         return dataclasses.replace(base, on_invoke_tool=on_invoke_tool)
 

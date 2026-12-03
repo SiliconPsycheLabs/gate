@@ -19,7 +19,7 @@ The receiving side, in its AgentExecutor:
 The agent called then holds its own task narrowed by that grant and by the chain the message carries. The chain the
 message carries is the sender's word: the engine only narrows with it (every link can only take authority away), so a
 forged chain can make the agent called hold less, never more; a name in it that repeats the agent called stops the
-call (work does not go back up a chain). What the sender had read comes with the work (rule 31).
+call (work does not go back up a chain).
 """
 from __future__ import annotations
 
@@ -28,12 +28,11 @@ from typing import Mapping, Optional
 from .delegation import Conversation
 
 CHAIN = "splabs.gate/chain"
-READ = "splabs.gate/read"
 
 
 def outgoing(conv: Conversation) -> dict:
-    """The metadata to send with an A2A message from the agent of `conv`: its chain, itself, and what was read."""
-    return {CHAIN: conv.chain + [{"agent": conv.agent, "task": conv.task}], READ: list(conv.read)}
+    """The metadata to send with an A2A message from the agent of `conv`: its chain and itself."""
+    return {CHAIN: conv.chain + [{"agent": conv.agent, "task": conv.task}]}
 
 
 def incoming(metadata: Optional[Mapping], caller: Optional[str], grants: Mapping[str, dict], me: str, task: dict,
@@ -53,6 +52,4 @@ def incoming(metadata: Optional[Mapping], caller: Optional[str], grants: Mapping
         held["agents"] = below if i == 0 else list(dict.fromkeys([*(held.get("agents") or []), *below]))
         link["task"] = held
     chain = links
-    read = meta.get(READ)
-    read = [r for r in read if isinstance(r, dict) and isinstance(r.get("text"), str)] if isinstance(read, list) else []
-    return Conversation(me, task, chain, read, run=run)
+    return Conversation(me, task, chain, run=run)

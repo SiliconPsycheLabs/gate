@@ -13,8 +13,9 @@ and gives every action one of two answers: it passes, or it does not pass with a
     manager.py    the action manager: translate, form, decide, answer, record; `ran`, `release` and `open_once`
     trial.py      a table tried on recorded actions
     validate.py   whether a document is a table the engine can read
+    redact.py     credentials taken out of what is stored about an action (the log), never out of the decision
 
 `__version__` is the version of the engine.
 """
 
-__version__ = "2.19.0"
+__version__ = "3.1.0"

@@ -401,8 +401,6 @@ class RecordingGate(Gate):
         self.openers.pop(key, None)
         if reads.log:
             rec["reads"]["after"] = reads.log
-        if isinstance(result, str) and self.doors.get(door, {}).get("binds"):
-            rec["result"] = result
         return rec
 
 
