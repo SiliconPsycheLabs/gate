@@ -202,8 +202,14 @@ an agent can never loosen its own gate.
 - **OpenClaw**: the rules of the plugin's starter table. `gateway` and `plugins` are closed, so the agent cannot
   reconfigure the gateway or remove the gate. `exec` with `elevated` is closed. `read`, `write` and `edit` follow the
   folders above.
-- **Shell lines**: recorded, and they pass, unless the line names the gate's own files or command, Claude Code's
-  `disableAllHooks`, or an agent's hook settings.
+- **Shell lines**: read against the same folders as the file tools, so `cat ~/.aws/credentials`, `grep -r key ~/.ssh`
+  or `echo x >> ~/.zshrc` do not pass, however they are written. A line that names the gate's own files or command,
+  Claude Code's `disableAllHooks` or an agent's hook settings does not pass either. A line the gate cannot read (a
+  command it does not know, one that runs other code such as `npm test` or `python script.py`, a variable, `$(...)`)
+  is `shell_unread`: in `enforce` and `decide` a person confirms it, or, by your choice, the agent's own rules decide
+  (`splabs-gate shell agent`) or it is refused (`splabs-gate shell deny`). In `decide` mode a permission rule that
+  names the line answers it, so an `allow` for `^npm test$` lets the tests run without asking. On Windows the
+  agents' shell is Git Bash, whose paths the gate does not read yet, so every line there is `shell_unread`.
 - **Tools**: Claude Code's own tools are in the menu. An MCP tool is not in the menu until you add it with
   `splabs-gate tools add NAME`. `splabs-gate tools` lists the ones the agent has asked for.
 
@@ -212,7 +218,12 @@ The tables are plain JSON files in `~/.splabs-gate/tables/`. Edit them as you li
 ### What the gate does not see
 
 The gate reads the line an agent asks to run. It does not watch inside the program that runs: it sees `npm test`,
-not what the test script does. Codex does not send its hosted tools (such as web search) through hooks, so the gate
+not what the test script does. For that, `splabs-gate sandbox on` writes the same folders into Claude Code's own
+sandbox (`sandbox.filesystem` in `~/.claude/settings.json`; bubblewrap and socat on Linux, Seatbelt on macOS), with
+no retry outside it, so every program a line starts meets the same closed folders. The gate does not change the
+command: the sandbox is your own Claude Code setting, built from your tables (`splabs-gate sandbox show` lists what it
+writes, `off` asks you to confirm). The sandbox also sends the shell's network through Claude Code's proxy, which
+asks you for each new host. Folders inside the project stay with the gate's reading of the line. Codex does not send its hosted tools (such as web search) through hooks, so the gate
 does not see them. A shell line that builds the gate's file names piece by piece is not caught by the
 text rule. For a team, pin the hook with Claude Code's managed settings, so that it cannot be removed from a user's
 settings (Claude Code's managed settings, Codex's `requirements.toml`). `splabs-gate status` states all of this for
@@ -222,6 +233,7 @@ each agent, next to the counts.
 
 ```
 splabs-gate init | status | log [-n N] | test | mode MODE | tools [add NAME --agent AGENT]
+splabs-gate shell [ask|agent|deny] | sandbox [show|on|off]
 splabs-gate proposals | apply ID | reject ID | rules [list|show|add] | team [init|check] | report [--days N]
 splabs-gate share [on|off|preview|send]
 splabs-gate uninstall

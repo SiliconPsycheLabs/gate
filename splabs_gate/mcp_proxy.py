@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -190,12 +191,15 @@ def main(argv=None) -> int:
     ap.add_argument("--session")
     ap.add_argument("--agent", default="mcp-agent")
     ap.add_argument("--server-name", default="", help="decide calls as <name>/<tool> (a table compiled with server=name)")
+    ap.add_argument("--agent-key-env", default="", help="the variable that holds the key of a registered agent (default: "
+                    "SPLABS_GATE_AGENT_KEY); with it the gate uses that agent's table, and --table may be left out")
     ap.add_argument("--list-tools", action="store_true")
     a = ap.parse_args(argv[:i])
     if a.list_tools:
         print(json.dumps(list_tools(argv[i + 1:]), indent=1))
         return 0
-    return Proxy(Gate(table=a.table, session=a.session, agent=a.agent), argv[i + 1:], server_name=a.server_name).run()
+    gate = Gate(table=a.table, session=a.session, agent=a.agent, agent_key=os.environ.get(a.agent_key_env) if a.agent_key_env else None)
+    return Proxy(gate, argv[i + 1:], server_name=a.server_name).run()
 
 
 if __name__ == "__main__":

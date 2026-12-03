@@ -254,6 +254,16 @@ class _Line:
             found |= {os.path.realpath(os.path.join(top, x)) for x in out.split("\0") if x}
         return sorted(found)
 
+    def tilde_only(self, w):
+        """A word whose only expansion is a leading `~` alone (`~`, `~/x`), when the schema names the home folder
+        (3.3.0): bash replaces it with that folder, so the word is read as that path. `~user` stays closed."""
+        return (bool(self.s.get("home")) and len(w.parts) == 1 and w.parts[0].kind == "tilde"
+                and w.parts[0].value == "~" and w.parts[0].pos[0] == w.pos[0]
+                and self.text[w.pos[0]:w.pos[0] + 1] == "~")
+
+    def home_word(self, w):
+        return self.s["home"].rstrip("/") + w.word[1:] if w.parts else w.word
+
     def command(self, words):
         t = self.s["commands"]
         name, rest = words[0], words[1:]
@@ -285,6 +295,10 @@ class _Line:
         while queue:
             w = queue.pop(0)
             if plain or not (w.startswith("-") and len(w) > 1):
+                if spec.get("revisions") and ":" in w and not os.path.lexists(self.lexical(w)):
+                    # 3.3.0: `HEAD:.env` names a file inside a revision; read as a path it fell in the working folder's
+                    # container, and `git diff HEAD:.env HEAD:a` showed a closed file. Not read.
+                    raise Closed("a revision with a file (rev:path): the reader does not follow it")
                 if not plain and spec.get("revisions") and REVISION.fullmatch(w) and not os.path.lexists(self.lexical(w)):
                     self.revs.append(w)                 # a revision, not a path: git reads it the same way
                     continue
@@ -347,6 +361,8 @@ class _Line:
         if any(sel in ("init", "last") for sel, _ in plan) and len(paths) < 2:
             raise Closed("this command needs a source and a destination")
         chosen = {"all": paths, "first": paths[:1], "rest": paths[1:], "init": paths[:-1], "last": paths[-1:]}
+        if spec.get("rest_default") and not chosen["rest"]:    # rg PATTERN: the working folder (3.3.0)
+            chosen["rest"] = [spec["rest_default"]]
         how = spec.get("destroys")
         for w in seen:
             how = spec.get("destroys_with", {}).get(w, how)
@@ -412,6 +428,10 @@ class _Line:
                     i += 1
                 if len(parts) == 2 and re.fullmatch(r"[gIi0-9]*", cur) and "\n" not in text:
                     return
+        if kind == "jq":                                # a jq filter opens files only through modules (3.3.0)
+            if not re.search(r"\b(import|include|env)\b|\$ENV\b", text):
+                return
+            raise Closed("a jq filter that loads modules or reads the environment (its variables may hold secrets)")
         raise Closed("a script the reader does not read")
 
     def destroyed(self, how, paths, rest):
@@ -473,20 +493,21 @@ class _Line:
             words, dead = [], False
             for p in n.parts:
                 if p.kind == "word":
-                    if p.parts:
+                    if p.parts and not self.tilde_only(p):
                         raise Closed("an expansion in a word")
                     if _braces(self.text[p.pos[0]:p.pos[1]]):
                         raise Closed("a brace expansion in a word")
-                    words.append(p.word)
+                    words.append(self.home_word(p))
                 elif p.kind == "redirect":
                     if isinstance(p.output, int) or p.type in (">&", "<&"):
                         continue
-                    if p.output.parts or p.heredoc:
+                    if (p.output.parts and not self.tilde_only(p.output)) or p.heredoc:
                         raise Closed("an expansion in a redirection")
                     if dead:
                         continue
-                    self.op("read" if p.type == "<" else "write", p.output.word)
-                    if p.type == "<" and not os.path.exists(self.lexical(p.output.word)):
+                    target = self.home_word(p.output)
+                    self.op("read" if p.type == "<" else "write", target)
+                    if p.type == "<" and not os.path.exists(self.lexical(target)):
                         dead = True                     # the shell stops here: the command never runs
                 else:
                     raise Closed(f"{p.kind} not modelled")
@@ -526,7 +547,76 @@ def _is_cd(n):
     return n.kind == "command" and bool(n.parts) and n.parts[0].kind == "word" and n.parts[0].word == "cd"
 
 
+def _heredocs(text):
+    """The line with its here-documents taken out (3.3.0): a here-document only feeds the command's input, so the line
+    reads the same without it. A body under a quoted delimiter (`<<'EOF'`, `<<"EOF"`, `<<\\EOF`) is literal; an
+    unquoted one is expanded by the shell, so a body holding `$`, a backquote or a backslash is closed. A body that
+    never ends is closed. The scan follows quotes and comments, so `<<` inside a string is left alone."""
+    import re
+    if "<<" not in text:
+        return text
+    out, i, quote, pending, n = [], 0, None, [], len(text)
+    op = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))")
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif quote == '"':
+            if ch == "\\":
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            quote = None if ch == '"' else quote
+        elif ch == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n;&|"):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])
+            i = j
+            continue
+        elif text.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif text.startswith("<<", i):
+            m = op.match(text, i)
+            if not m:
+                raise Closed("a here-document the reader does not read")
+            strip, q1, q2, q3, bare = m.groups()
+            pending.append((q1 or q2 or q3 or bare, bare is not None, bool(strip)))
+            i = m.end()
+            continue
+        elif ch == "\n" and pending:
+            out.append("\n")
+            i += 1
+            for delim, expands, strip in pending:
+                while True:
+                    if i >= n:
+                        raise Closed("a here-document that never ends")
+                    j = text.find("\n", i)
+                    j = n if j < 0 else j
+                    body = text[i:j]
+                    i = min(j + 1, n)
+                    if (body.lstrip("\t") if strip else body) == delim:
+                        break
+                    if expands and any(c in body for c in "$`\\"):
+                        raise Closed("a here-document the shell expands")
+            pending = []
+            continue
+        out.append(ch)
+        i += 1
+    if pending:
+        raise Closed("a here-document that never ends")
+    return "".join(out)
+
+
 def read_shell(text, schema):
+    text = _heredocs(text)
     try:
         trees = bashlex.parse(text)
     except Exception as e:  # noqa: BLE001

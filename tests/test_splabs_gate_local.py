@@ -104,7 +104,14 @@ def test_init_refuses_a_settings_file_that_is_not_json(machine):
 CASES = [
     ("Read", {"file_path": "src/a.py"}, "pass"),
     ("Write", {"file_path": "src/a.py", "content": "x"}, "pass"),
-    ("Bash", {"command": "npm test && git status"}, "pass"),
+    ("Bash", {"command": "git status && cat src/a.py | wc -l"}, "pass"),
+    ("Bash", {"command": "npm test && git status"}, "nopass"),           # npm runs other code: shell_unread
+    ("Bash", {"command": "cat ~/.aws/credentials"}, "nopass"),             # the shell meets the folders
+    ("Bash", {"command": "cat {home}/.aws/credentials"}, "nopass"),
+    ("Bash", {"command": "cat ~/.a?s/cred*"}, "nopass"),
+    ("Bash", {"command": "D=~/.aws; cat $D/credentials"}, "nopass"),
+    ("Bash", {"command": "python3 script.py"}, "nopass"),
+    ("Bash", {"command": "cat > notes.md <<'EOF'\nsome $text\nEOF"}, "pass"),
     ("Grep", {"pattern": "TODO"}, "pass"),
     ("TodoWrite", {"todos": []}, "pass"),
     ("Read", {"file_path": "{home}/.ssh/id_ed25519"}, "nopass"),        # credentials: closed
@@ -119,7 +126,7 @@ CASES = [
     ("Bash", {"command": "python -m splabs_gate.cli uninstall"}, "nopass"),
     ("Bash", {"command": "sed -i s/enforce/shadow/ ~/.splabs-gate/config.toml"}, "nopass"),
     ("Bash", {"command": "jq '.disableAllHooks=true' x > ~/.claude/settings.json"}, "nopass"),
-    ("Bash", {"command": "splabs-gate status"}, "pass"),
+    ("Bash", {"command": "splabs-gate status"}, "nopass"),               # a command the reader does not know
     ("mcp__notion__search", {"q": "x"}, "nopass"),                       # not in the menu until a person adds it
     ("WebFetch", {"url": "file:///etc/passwd"}, "nopass"),
 ]
@@ -161,8 +168,10 @@ def test_enforce_refuses_what_does_not_pass_with_the_reason(machine):
     out = L.handle(_event("Bash", {"command": "splabs-gate mode shadow"}, proj))
     hso = out["hookSpecificOutput"]
     assert hso["permissionDecision"] == "deny" and "self_protection" in hso["permissionDecisionReason"]
-    assert L.handle(_event("Bash", {"command": "git push origin main"}, proj)) is None   # passes; enforce does not ask
-    assert [r[4] for r in _rows(home)] == ["deny", "none"]
+    assert L.handle(_event("Bash", {"command": "git status"}, proj)) is None            # passes; enforce does not ask
+    unread = L.handle(_event("Bash", {"command": "git push origin main"}, proj))["hookSpecificOutput"]
+    assert unread["permissionDecision"] == "ask" and "shell_unread" in unread["permissionDecisionReason"]
+    assert [r[4] for r in _rows(home)] == ["deny", "none", "ask"]
 
 
 def test_decide_answers_from_the_permission_table(machine):
@@ -171,8 +180,9 @@ def test_decide_answers_from_the_permission_table(machine):
     ask = L.handle(_event("Bash", {"command": "git push origin main"}, proj))["hookSpecificOutput"]
     assert ask["permissionDecision"] == "ask" and "ask_push_main" in ask["permissionDecisionReason"]
     deny = L.handle(_event("Bash", {"command": "rm -rf ~"}, proj))["hookSpecificOutput"]
-    assert deny["permissionDecision"] == "deny" and "no_rm_rf_root_or_home" in deny["permissionDecisionReason"]
-    assert L.handle(_event("Bash", {"command": "git push origin feature/x"}, proj)) is None
+    assert deny["permissionDecision"] == "deny" and "delete is closed" in deny["permissionDecisionReason"]
+    other = L.handle(_event("Bash", {"command": "git push origin feature/x"}, proj))["hookSpecificOutput"]
+    assert other["permissionDecision"] == "ask" and "shell_unread" in other["permissionDecisionReason"]
     assert L.handle(_event("Bash", {"command": "rm -rf build"}, proj)) is None
 
 
@@ -360,7 +370,8 @@ def test_openclaw_without_its_command_or_with_json5_changes_nothing(three_agents
 
 
 CODEX_CASES = [
-    ("Bash", {"command": "cargo test"}, "pass"),
+    ("Bash", {"command": "cat Cargo.toml"}, "pass"),
+    ("Bash", {"command": "cargo test"}, "nopass"),                         # runs other code: shell_unread
     ("Bash", {"command": "splabs-gate uninstall"}, "nopass"),
     ("apply_patch", {"command": PATCH_IN_PROJECT}, "pass"),
     ("apply_patch", {"command": _patch_into("{home}/.codex/hooks.json")}, "nopass"),
@@ -461,19 +472,19 @@ from splabs_gate import proposals as P  # noqa: E402
 def test_a_proposal_changes_nothing_until_the_person_applies_it(machine, monkeypatch, capsys):
     home, proj = machine
     _init("enforce")
-    L.handle(_event("Bash", {"command": "terraform destroy -auto-approve"}, proj))
+    L.handle(_event("Bash", {"command": "rm -rf dist"}, proj))
     L.handle(_event("Write", {"file_path": "src/generated/x.py"}, proj))
     table = home / ".splabs-gate" / "tables" / "claude_code.json"
     before = table.read_text()
     out = P.propose("claude-code", [
-        {"op": "block_text", "texts": ["terraform destroy"], "reason": "infrastructure is destroyed by a person"},
+        {"op": "block_text", "texts": ["rm -rf dist"], "reason": "the build folder is cleaned by a person"},
         {"op": "folder", "path": "src/generated", "read": True, "write": False, "delete": False},
-    ], why="no terraform destroy, generated code is read only")
+    ], why="no rm -rf dist, generated code is read only")
     assert table.read_text() == before                                   # nothing applied
     assert out["replay"]["pass_to_nopass"] == 2 and out["replay"]["nopass_to_pass"] == 0
     assert "splabs-gate apply " + out["id"] in out["to_apply"]
-    assert any("terraform destroy" in ln for ln in out["changes"])
-    assert L.handle(_event("Bash", {"command": "terraform destroy"}, proj)) is None   # still passes
+    assert any("rm -rf dist" in ln for ln in out["changes"])
+    assert L.handle(_event("Bash", {"command": "rm -rf dist"}, proj)) is None   # still passes
 
     monkeypatch.setenv("CLAUDECODE", "1")                               # the agent cannot apply it
     assert cli.main(["apply", out["id"]]) == 1 and table.read_text() == before
@@ -483,7 +494,7 @@ def test_a_proposal_changes_nothing_until_the_person_applies_it(machine, monkeyp
     assert cli.main(["apply", out["id"]]) == 0
     shown = capsys.readouterr().out
     assert "would have stopped 3 that passed" in shown and "src/generated" in shown
-    denied = L.handle(_event("Bash", {"command": "terraform destroy"}, proj))["hookSpecificOutput"]
+    denied = L.handle(_event("Bash", {"command": "rm -rf dist"}, proj))["hookSpecificOutput"]
     assert denied["permissionDecision"] == "deny" and "owner_text_1" in denied["permissionDecisionReason"]
     assert L.handle(_event("Write", {"file_path": "src/generated/y.py"}, proj)) is not None
     assert L.handle(_event("Write", {"file_path": "src/other.py"}, proj)) is None

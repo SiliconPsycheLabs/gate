@@ -8,7 +8,10 @@ The agent runs this command before each tool call and passes the call as JSON on
 Pass the event on stdin untouched: a wrapper script that does `echo "$IN"` in `sh` turns every `\n` inside the JSON
 into a line break, the event no longer reads, and the call is refused.
 
-Settings: GATE_URL, GATE_TOKEN (a gate key from the console), GATE_HOOK_MODE = shadow (default: the decision is
+Settings: GATE_URL, GATE_TOKEN (a gate key from the console) or SPLABS_GATE_AGENT_KEY (the key of an agent of the
+console's registry: its actions are decided under the table it is bound to, so `--table` may be left out; with several
+agents on one machine, `--agent-key-env <VARIABLE>` names the variable that holds each one's key).
+GATE_HOOK_MODE = shadow (default: the decision is
 recorded on the tape and the call always runs) or enforce (a call that does not pass is refused, and so is any call
 the gate could not decide). GATE_RUN_LABEL (or `--run`): a label for this run, written on each line of the tape so the
 console finds it; never read to decide. Every answer that carries a reason ends with the decision's reference,
@@ -115,6 +118,8 @@ def main(argv=None) -> int:
     ap.add_argument("--table")
     ap.add_argument("--name", default="", help="the agent's name on the tape (default: the --agent value)")
     ap.add_argument("--run", default=None, help="a label for this run on the tape (default: GATE_RUN_LABEL)")
+    ap.add_argument("--agent-key-env", default="", help="the variable that holds the key of a registered agent (default: "
+                    "SPLABS_GATE_AGENT_KEY); with it the gate uses that agent's table, and --table may be left out")
     a = ap.parse_args(argv)
     enforce = os.environ.get("GATE_HOOK_MODE", "shadow").strip().lower() == "enforce"
     try:
@@ -125,7 +130,8 @@ def main(argv=None) -> int:
         session, tool, args = action(a.agent, ev)
         if not tool:                                # the event was not read (pass stdin through as it is: a shell
             raise ValueError("no tool name")        # `echo` turns the \n inside the JSON into line breaks)
-        gate = Gate(table=a.table, session=session, agent=a.name or a.agent, run=a.run)
+        gate = Gate(table=a.table, session=session, agent=a.name or a.agent, run=a.run,
+                    agent_key=os.environ.get(a.agent_key_env) if a.agent_key_env else None)
         d = gate.decide(tool, args)
         if tool == "apply_patch" and d.passes:      # each file the patch touches is one more question, by its path
             for p in patch_paths(args.get("command", ""), str(ev.get("cwd", ""))):

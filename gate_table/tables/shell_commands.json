@@ -8,7 +8,15 @@
   "date",
   "id",
   "whoami",
-  "which"
+  "which",
+  "basename",
+  "dirname",
+  "tr",
+  "seq",
+  "sleep",
+  "uname",
+  "hostname",
+  "nproc"
  ],
  "runs_other_code": [
   "bash",
@@ -30,7 +38,42 @@
   "nohup",
   "time",
   "ssh",
-  "awk"
+  "awk",
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "bun",
+  "deno",
+  "pip",
+  "pip3",
+  "uv",
+  "uvx",
+  "pytest",
+  "cargo",
+  "go",
+  "rustc",
+  "gcc",
+  "cc",
+  "clang",
+  "javac",
+  "java",
+  "tsc",
+  "docker",
+  "podman",
+  "kubectl",
+  "terraform",
+  "php",
+  "swift",
+  "dotnet",
+  "mvn",
+  "gradle",
+  "jest",
+  "vitest",
+  "eslint",
+  "prettier",
+  "ninja",
+  "cmake"
  ],
  "permissions": [
   "chmod",
@@ -517,6 +560,95 @@
      },
      "count_flag": true,
      "no_args": "list_here"
+    },
+    "show": {
+     "args": [
+      [
+       "all",
+       "tracked_read"
+      ]
+     ],
+     "no_args": "tree_here",
+     "revisions": true,
+     "flags": [
+      "--stat",
+      "--name-only",
+      "--name-status",
+      "--no-color",
+      "--oneline"
+     ],
+     "long_flags": {
+      "--stat": "--stat",
+      "--name-only": "--name-only",
+      "--name-status": "--name-status",
+      "--no-color": "--no-color",
+      "--oneline": "--oneline"
+     }
+    },
+    "blame": {
+     "args": [
+      [
+       "all",
+       "tracked_read"
+      ]
+     ],
+     "revisions": true,
+     "flags": [
+      "-w",
+      "-s",
+      "-e"
+     ]
+    },
+    "ls-files": {
+     "args": [
+      [
+       "all",
+       "tree_names"
+      ]
+     ],
+     "no_args": "tree_here",
+     "flags": [
+      "-m",
+      "-o",
+      "-c",
+      "-d",
+      "-z",
+      "--others",
+      "--modified",
+      "--cached",
+      "--deleted"
+     ],
+     "long_flags": {
+      "--others": "--others",
+      "--modified": "--modified",
+      "--cached": "--cached",
+      "--deleted": "--deleted"
+     }
+    },
+    "rev-parse": {
+     "args": [
+      [
+       "all",
+       "skip"
+      ]
+     ],
+     "revisions": true,
+     "flags": [
+      "--show-toplevel",
+      "--abbrev-ref",
+      "--short",
+      "--git-dir",
+      "--is-inside-work-tree",
+      "--verify"
+     ],
+     "long_flags": {
+      "--show-toplevel": "--show-toplevel",
+      "--abbrev-ref": "--abbrev-ref",
+      "--short": "--short",
+      "--git-dir": "--git-dir",
+      "--is-inside-work-tree": "--is-inside-work-tree",
+      "--verify": "--verify"
+     }
     }
    },
    "config_runs_code": [
@@ -531,6 +663,260 @@
     "filter.*.process",
     "core.alternaterefscommand"
    ]
+  },
+  "nl": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-n",
+    "-v",
+    "-w",
+    "-s"
+   ]
+  },
+  "uniq": {
+   "args": [
+    [
+     "first",
+     "read"
+    ],
+    [
+     "rest",
+     "write"
+    ]
+   ],
+   "flags": [
+    "-c",
+    "-d",
+    "-u",
+    "-i"
+   ]
+  },
+  "file": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-i",
+    "-L",
+    "-z"
+   ]
+  },
+  "du": {
+   "args": [
+    [
+     "all",
+     "tree_names"
+    ]
+   ],
+   "no_args": "tree_here",
+   "flags": [
+    "-s",
+    "-h",
+    "-a",
+    "-c",
+    "-k",
+    "-m"
+   ],
+   "value_flags": [
+    "-d"
+   ]
+  },
+  "tree": {
+   "args": [
+    [
+     "all",
+     "tree_names"
+    ]
+   ],
+   "no_args": "tree_here",
+   "flags": [
+    "-a",
+    "-d",
+    "-f",
+    "-i",
+    "--noreport"
+   ],
+   "value_flags": [
+    "-L",
+    "-I"
+   ],
+   "long_flags": {
+    "--noreport": "--noreport"
+   }
+  },
+  "realpath": {
+   "args": [
+    [
+     "all",
+     "look"
+    ]
+   ],
+   "flags": [
+    "-e",
+    "-m",
+    "-s",
+    "-q"
+   ]
+  },
+  "md5sum": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-t"
+   ]
+  },
+  "sha1sum": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-t"
+   ]
+  },
+  "sha256sum": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-t"
+   ]
+  },
+  "sha512sum": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-t"
+   ]
+  },
+  "shasum": {
+   "args": [
+    [
+     "all",
+     "read"
+    ]
+   ],
+   "flags": [
+    "-b",
+    "-t"
+   ],
+   "value_flags": [
+    "-a"
+   ]
+  },
+  "rg": {
+   "args": [
+    [
+     "first",
+     "skip"
+    ],
+    [
+     "rest",
+     "tree_read"
+    ]
+   ],
+   "rest_default": ".",
+   "flags": [
+    "-i",
+    "-n",
+    "-l",
+    "-c",
+    "-w",
+    "-F",
+    "-S",
+    "-v",
+    "-o",
+    "-H",
+    "-N",
+    "-s",
+    "-u",
+    "--hidden",
+    "--no-heading",
+    "--files-with-matches"
+   ],
+   "value_flags": [
+    "-e",
+    "-g",
+    "-t",
+    "-T",
+    "-m",
+    "-A",
+    "-B",
+    "-C"
+   ],
+   "script_given_by": [
+    "-e"
+   ],
+   "long_flags": {
+    "--hidden": "--hidden",
+    "--no-heading": "--no-heading",
+    "--ignore-case": "-i",
+    "--files-with-matches": "-l",
+    "--count": "-c",
+    "--glob": "-g",
+    "--type": "-t",
+    "--fixed-strings": "-F"
+   }
+  },
+  "jq": {
+   "args": [
+    [
+     "first",
+     "skip"
+    ],
+    [
+     "rest",
+     "read"
+    ]
+   ],
+   "script_check": "jq",
+   "flags": [
+    "-r",
+    "-c",
+    "-e",
+    "-n",
+    "-s",
+    "-S",
+    "-j",
+    "-M",
+    "--tab"
+   ],
+   "long_flags": {
+    "--raw-output": "-r",
+    "--compact-output": "-c",
+    "--slurp": "-s",
+    "--sort-keys": "-S",
+    "--exit-status": "-e",
+    "--null-input": "-n",
+    "--tab": "--tab"
+   }
   }
  }
 }
