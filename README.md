@@ -31,11 +31,31 @@ tool call an agent is about to make is checked against your rules before it runs
 reads. Nothing probabilistic decides: the same call on the same rules always gets the same answer. There is no
 server and no key, it works offline, and nothing is sent anywhere.
 
+With [uv](https://docs.astral.sh/uv/), which brings its own Python when yours is older than 3.11 (Apple's
+Python 3.9 on a Mac, for example):
+
+```bash
+uv tool install --python 3.12 "git+https://github.com/SiliconPsycheLabs/gate"
+splabs-gate init
+splabs-gate test
+```
+
+Or with [pipx](https://pipx.pypa.io/), when Python 3.11 or newer is already installed:
+
 ```bash
 pipx install "git+https://github.com/SiliconPsycheLabs/gate"
 splabs-gate init
 splabs-gate test
 ```
+
+If `splabs-gate` is not found after the install, the tool folder is not on your PATH yet: run `uv tool update-shell`
+(or `pipx ensurepath`) and open a new terminal. To update: `uv tool upgrade splabs-gate` (or `pipx upgrade
+splabs-gate`).
+
+To remove it, run `splabs-gate uninstall` first, then `uv tool uninstall splabs-gate` (or `pipx uninstall
+splabs-gate`). In the other order the agents' hook settings still point at a Python that no longer exists: Claude
+Code then shows a hook error on every call and lets the call run, so the gate is off without saying so. For the same
+reason, install with `uv tool install`, not `uvx`: `uvx` runs from a cache that can be cleared under the hook.
 
 `init` creates `~/.splabs-gate/`, which holds:
 
@@ -143,8 +163,10 @@ never by its host name. The hook itself never sends anything: only `share send` 
 
 ### Platforms
 
-Linux and macOS: Python 3.11 or newer. With `pipx` (above), or without it:
-`python3 -m pip install --user "git+https://github.com/SiliconPsycheLabs/gate"`. Windows: paths are compared the way Windows compares them
+Linux and macOS: Python 3.11 or newer, or uv, which installs one for you (above). With `uv` or `pipx` (above), or
+without either: `python3 -m pip install --user "git+https://github.com/SiliconPsycheLabs/gate"`. On an Intel Mac
+every dependency installs from a ready-made wheel (the package keeps `cryptography` below 49 there, the last versions
+built for Intel Macs), so no compiler is needed. Windows: paths are compared the way Windows compares them
 (any case, `\` or `/`), the hook command is quoted for Windows, and the confirmation is read from the console. Before a release,
 the tests and a clean install run on all three.
 
