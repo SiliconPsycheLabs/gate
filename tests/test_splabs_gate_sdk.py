@@ -162,3 +162,43 @@ def test_http_proxy_decides_tool_calls_and_forwards_the_rest():
     assert seen == ["initialize", "echo"]                       # the refused call never reached the server
     assert settled == ["ran"]                                   # the passed call was confirmed by its answer
     up.shutdown(); px.shutdown()
+
+
+def test_the_hooks_answer_names_the_decisions_line_of_the_tape(monkeypatch):
+    """The gate's answer carries its ref and its row; every hook reply that gives a reason ends with
+    the ref, so a person finds the line in the console. The decision is the same."""
+    from splabs_gate.hooks import answer
+    sent = []
+
+    def transport(path, body):
+        sent.append(body)
+        return 200, {"passes": False, "reason": "closed", "rule": "r", "ref": "9f" * 16, "action_id": 4242}
+    monkeypatch.delenv("GATE_RUN_LABEL", raising=False)
+    d = Gate(table="t", session="s", transport=transport).decide("Bash", {"command": "rm -rf /"})
+    assert (d.passes, d.ref, d.action_id) == (False, "9f" * 16, 4242) and "run" not in sent[0]
+    note = " [gate ref " + "9f" * 16 + "]"
+    out, _ = answer("claude-code", {}, d, enforce=True)
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == d.message() + note and out["systemMessage"].endswith(note)
+    out, _ = answer("cursor", {}, d, enforce=True)
+    assert out["permission"] == "deny" and out["agent_message"].endswith(note) and out["user_message"].endswith(note)
+    assert answer("codex", {}, d, enforce=False)[0]["systemMessage"].endswith(note)       # shadow: it runs, and says where
+    from splabs_gate.client import GateUnreachable
+
+    def down(path, body):
+        raise GateUnreachable("no route")
+    assert Gate(table="t", transport=down).decide("Bash", {}).found_as() == ""             # no answer, no line to name
+
+
+def test_the_run_label_goes_with_each_action_and_is_never_in_the_arguments(monkeypatch):
+    sent = []
+    ok = lambda path, body: (sent.append(body) or (200, {"passes": True, "ref": "r1"}))      # noqa: E731
+    monkeypatch.setenv("GATE_RUN_LABEL", "kash-run")
+    Gate(table="t", session="s", transport=ok).decide("Bash", {"command": "ls"})
+    Gate(table="t", session="s", transport=ok, run="explicit").decide("Bash", {"command": "ls"})
+    assert [b["run"] for b in sent] == ["kash-run", "explicit"] and all("run" not in b["args"] for b in sent)
+    from splabs_gate import hooks
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}})))
+    monkeypatch.setattr(hooks, "Gate", lambda **kw: sent.append(kw) or Gate(transport=ok, **kw))
+    assert hooks.main(["--agent", "claude-code", "--table", "t", "--run", "from-arg"]) == 0
+    assert sent[-2]["run"] == "from-arg" and sent[-1]["run"] == "from-arg"

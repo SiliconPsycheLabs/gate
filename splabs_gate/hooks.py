@@ -10,7 +10,10 @@ into a line break, the event no longer reads, and the call is refused.
 
 Settings: GATE_URL, GATE_TOKEN (a gate key from the console), GATE_HOOK_MODE = shadow (default: the decision is
 recorded on the tape and the call always runs) or enforce (a call that does not pass is refused, and so is any call
-the gate could not decide).
+the gate could not decide). GATE_RUN_LABEL (or `--run`): a label for this run, written on each line of the tape so the
+console finds it; never read to decide. Every answer that carries a reason ends with the decision's reference,
+`[gate ref <ref>]`: pasted into the console's search (or opened as /gate/console?area=log&view=rows&ref=<ref>) it finds
+that line of the tape.
 
 Wiring:
 - Claude Code, `.claude/settings.json`:
@@ -94,15 +97,16 @@ def answer(agent: str, ev: dict, d: Decision, enforce: bool) -> tuple[dict | Non
     """What the agent reads, and the exit code. In shadow mode the call always runs."""
     blocked = enforce and not d.passes
     explain = (f"Gate: does not pass ({d.rule}): {d.reason}" if not d.passes else "")
+    found = d.found_as()                    # the decision's line on the tape; no decision changes
     if agent == "cursor":
         out = {"continue": True, "permission": "deny" if blocked else "allow"}
         if blocked:
-            out.update({"user_message": explain, "agent_message": d.message()})
+            out.update({"user_message": explain + found, "agent_message": d.message() + found})
         return out, 0
     if not blocked:
-        return ({"systemMessage": explain + " (shadow: it ran)"} if explain else None), 0
+        return ({"systemMessage": explain + " (shadow: it ran)" + found} if explain else None), 0
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                   "permissionDecisionReason": d.message()}, "systemMessage": explain}, 0
+                                   "permissionDecisionReason": d.message() + found}, "systemMessage": explain + found}, 0
 
 
 def main(argv=None) -> int:
@@ -110,6 +114,7 @@ def main(argv=None) -> int:
     ap.add_argument("--agent", choices=["claude-code", "codex", "cursor"], required=True)
     ap.add_argument("--table")
     ap.add_argument("--name", default="", help="the agent's name on the tape (default: the --agent value)")
+    ap.add_argument("--run", default=None, help="a label for this run on the tape (default: GATE_RUN_LABEL)")
     a = ap.parse_args(argv)
     enforce = os.environ.get("GATE_HOOK_MODE", "shadow").strip().lower() == "enforce"
     try:
@@ -120,7 +125,7 @@ def main(argv=None) -> int:
         session, tool, args = action(a.agent, ev)
         if not tool:                                # the event was not read (pass stdin through as it is: a shell
             raise ValueError("no tool name")        # `echo` turns the \n inside the JSON into line breaks)
-        gate = Gate(table=a.table, session=session, agent=a.name or a.agent)
+        gate = Gate(table=a.table, session=session, agent=a.name or a.agent, run=a.run)
         d = gate.decide(tool, args)
         if tool == "apply_patch" and d.passes:      # each file the patch touches is one more question, by its path
             for p in patch_paths(args.get("command", ""), str(ev.get("cwd", ""))):
