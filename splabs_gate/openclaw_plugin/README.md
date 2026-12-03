@@ -10,7 +10,7 @@ decision goes on the gate's tape, where the console shows the count.
 From a checkout (until the package is published):
 
 ```bash
-openclaw plugins install --link ./psa_sdk/openclaw
+openclaw plugins install --link ./splabs_gate/openclaw_plugin
 ```
 
 Then configure it in `openclaw.json`:

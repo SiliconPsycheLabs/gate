@@ -186,7 +186,7 @@ CODEX_TOOLS = ("update_plan", "spawn_agent", "Agent", "write_stdin", "request_us
 
 
 def openclaw_dir() -> Path | None:
-    """The OpenClaw plugin's folder: `psa_sdk/openclaw` in a checkout, `splabs_gate/openclaw_plugin` in the package."""
+    """The OpenClaw plugin's folder: `openclaw_plugin` next to this module in the package, `../openclaw` in the source."""
     here = Path(__file__).resolve().parent
     for cand in (here / "openclaw_plugin", here.parent / "openclaw"):
         if (cand / "openclaw.plugin.json").is_file():

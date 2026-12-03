@@ -20,7 +20,7 @@ Everything is decided on this machine (`splabs_gate.local`): no server, no key, 
 Wiring, per agent:
 - Claude Code: a PreToolUse hook in ~/.claude/settings.json.
 - Codex: the same hook in ~/.codex/hooks.json (hooks are on by default; the person trusts it once in Codex's /hooks).
-- OpenClaw: the gate plugin (psa_sdk/openclaw) installed with `openclaw plugins install --link`, in local mode, and
+- OpenClaw: the gate plugin (splabs_gate/openclaw_plugin) installed with `openclaw plugins install --link`, in local mode, and
   its entry in ~/.openclaw/openclaw.json.
 Each settings file is backed up before it is changed, every other key and hook is kept, and running init again
 changes nothing.

@@ -61,7 +61,7 @@ const can = spawnSync(py, ["-c", "import bashlex, sqlglot, celpy"], { encoding: 
 
 test("local: the real decider stops a write into the gate's own folder", { skip: !can && "python with the engine not found" }, async () => {
   const gh = home(null);
-  const env = { ...process.env, SPLABS_GATE_HOME: gh, PYTHONPATH: [join(ROOT, "psa_sdk"), ROOT].join(delimiter) };
+  const env = { ...process.env, SPLABS_GATE_HOME: gh, PYTHONPATH: [ROOT].join(delimiter) };
   const r = spawnSync(py, ["-c", "from splabs_gate import local as L; L.write_starter_tables(); L.write_config('enforce')"],
                       { env, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
