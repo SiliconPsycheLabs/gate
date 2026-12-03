@@ -39,16 +39,16 @@ def _key(p, fold):
     return "/".join(_part(x) for x in p.split("/")) if fold else p
 
 
-def git_folder(p, containers, fold=False):
+def git_folder(p, containers, fold=False, exact=()):
     """A path with a part named `.git` (a folder, or a file whose `gitdir:` line points git at another folder, at any
     depth) is git's own metadata: it belongs to the nearest declared `.git` container of a repository
     that holds it, so a nested `.git` gets the rights the repository's `.git` has. None when no such container holds it."""
-    k = _key(p, fold)
-    if ".git" not in k.split("/"):
+    if ".git" not in _key(p, fold).split("/"):
         return None
     best = None
     for c in containers:
-        kc = _key(c, fold)
+        f = fold and c not in exact                    # 3.3.0: a container may ask for the exact comparison
+        k, kc = _key(p, f), _key(c, f)
         if kc.rsplit("/", 1)[-1] == ".git":
             repo = kc[: -len("/.git")] or "/"
             if (k == repo or k.startswith(repo.rstrip("/") + "/")) and (best is None or len(c) > len(best)):
@@ -56,22 +56,27 @@ def git_folder(p, containers, fold=False):
     return best
 
 
-def _folder(p, containers, fold=False):
+def _folder(p, containers, fold=False, exact=()):
     """The longest container that holds `p`. With `fold` (the agent's file system does not tell letter case apart:
     macOS, Windows) names are compared case-folded, so `.GIT/hooks` is the `.git` folder."""
-    git = git_folder(p, containers, fold)
+    git = git_folder(p, containers, fold, exact)
     if git is not None:
         return git
     best = None
-    k = _key(p, fold)
     for c in containers:
-        kc = _key(c, fold)
+        f = fold and c not in exact
+        k, kc = _key(p, f), _key(c, f)
         if k == kc or k.startswith(kc.rstrip("/") + "/"):
             if best is None or len(c) > len(best):
                 best = c
     if best is None:
         raise ValueError(f"{p} is outside every folder of the table")
     return best
+
+
+def exact_of(schema):
+    """The containers that ask for the exact comparison of letter case (3.3.0), as the readers name them (resolved)."""
+    return frozenset(os.path.realpath(c) for c in schema.get("case_exact") or ())
 
 
 def _read(kind):
@@ -84,7 +89,8 @@ def _read(kind):
         if p.startswith("~"):
             raise ValueError("a path that starts with ~: the home folder to a tool that expands it, a name to one that does not")
         p = os.path.realpath(os.path.join(schema.get("cwd", "/"), p))
-        return {(kind, _folder(p, [os.path.realpath(c) for c in schema["containers"]], bool(schema.get("case_insensitive"))), "")}
+        return {(kind, _folder(p, [os.path.realpath(c) for c in schema["containers"]], bool(schema.get("case_insensitive")),
+                               exact_of(schema)), "")}
     return read
 
 

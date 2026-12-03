@@ -251,7 +251,9 @@ def apply_ops(agent: str, table: dict, perms: dict, ops: list, layer: str = "own
                         re.compile(r[k])
                     except re.error as e:
                         raise ProposalError(f"operation {i}: {k} is not a regular expression ({e})")
-            rule = {k: r[k] for k in ("id", "decision", "tool", "field", "match", "unless", "reason") if r.get(k)}
+            if r.get("case") not in (None, "fold", "exact"):
+                raise ProposalError(f"operation {i}: case is fold (any letters, the default) or exact")
+            rule = {k: r[k] for k in ("id", "decision", "tool", "field", "match", "unless", "reason", "case") if r.get(k)}
             rules = [x for x in p.setdefault("rules", []) if x.get("id") != rid]
             replaced = len(rules) != len(p["rules"])
             p["rules"] = [rule] + rules

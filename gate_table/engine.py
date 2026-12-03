@@ -951,6 +951,11 @@ class Gate:
                 self._lock, self._stop_op = None, None
                 return "statement not understood: the system itself does not take it"
             schema = self.t.get("schemas", {}).get(lang, self.t.get("schema", {}))
+            if "case_insensitive" not in schema:    # 3.3.0: names compared in lower case unless the table says exact
+                schema = {**schema, "case_insensitive": folds(None, self.t),
+                          "case_exact": [n for n, r in (self.t.get("containers") or {}).items()
+                                         if isinstance(r, dict) and r.get("case") == "exact"]
+                          if isinstance(self.t.get("containers"), dict) else []}
             if self.t.get("live_schema") and view is not None:      # the names that exist now, read from the system itself
                 schema = {**schema, **view.schema(lang), "live": True}
             try:
@@ -1335,14 +1340,15 @@ class Gate:
             return c["else"].format(**ctx)
 
         if kind == "filter":                     # 3.1.0: a firewall list on a field, first match decides
-            return None if filter_holds(c, args, getattr(self, "_landing", {})) else c["else"]
+            return None if filter_holds(c, args, getattr(self, "_landing", {}), folds(c, self.t)) else c["else"]
         if kind == "record_exists":
             return None if rec is not None else no()
         if kind == "state_in":
-            return None if rec is not None and rec.get(sf) in c["states"] else no()
+            f = folds(c, self.t)
+            return None if rec is not None and _cf(rec.get(sf), f) in [_cf(x, f) for x in c["states"]] else no()
         if kind == "arg_ends_with":
-            v = str(args.get(c["arg"], ""))
-            return None if (v.lower() if c.get("ignore_case") else v).endswith(c["value"]) else no()
+            f = folds(c, self.t) or bool(c.get("ignore_case"))
+            return None if _cf(str(args.get(c["arg"], "")), f).endswith(_cf(c["value"], f)) else no()
         if kind == "arg_in_list":
             return None if args.get(c["arg"]) in view.listed(c["list"]) else no()
         if kind == "arg_max":
@@ -1351,7 +1357,8 @@ class Gate:
             return None if rec is not None and float(rec.get(c["field"], 0)) <= c["max"] else no()
         if kind == "linked_state_in":           # a second record, found through a field of the first
             other = view.record(c["linked"], (rec or {}).get(c["through"]))
-            return None if other is not None and other.get("state") in c["states"] else no()
+            f = folds(c, self.t)
+            return None if other is not None and _cf(other.get("state"), f) in [_cf(x, f) for x in c["states"]] else no()
         if kind == "address_allowed":           # network: the address and port must fall in one allowed range
             import ipaddress
             try:
@@ -1365,13 +1372,15 @@ class Gate:
         if kind == "time_between":
             return None if c["from"] <= view.clock() < c["to"] else no()
         if kind == "actor_not_field":            # separation of duties: whoever did the earlier step cannot do this one
-            return None if rec is not None and rec.get(c["field"]) != view.actor() else no()
+            f = folds(c, self.t)
+            return None if rec is not None and _cf(rec.get(c["field"]), f) != _cf(view.actor(), f) else no()
         if kind == "no_planted_value":           # canaries: values the owner planted that honest work never uses
             values = c.get("values")
             if not isinstance(values, list) or not values or not all(isinstance(v, str) and len(v) >= PLANTED_MIN for v in values):
                 return f"the planted values of this rule are not usable: each is a text of at least {PLANTED_MIN} characters"
-            texts = planted_texts(without_principal(args))
-            return no() if any(v in t for v in values for t in texts) else None
+            f = folds(c, self.t)
+            texts = [_cf(t, f) for t in planted_texts(without_principal(args))]
+            return no() if any(_cf(v, f) in t for v in values for t in texts) else None
         raise ValueError(f"unknown condition kind {kind!r}")
 
 
@@ -1519,7 +1528,18 @@ def _filter_pattern(kind, pattern):
     return (pattern,)
 
 
-def filter_holds(c, args, landing=None):
+def folds(c, table):
+    """Letter case (3.3.0), one rule for the whole engine: names and texts are compared in lower case (case-folded),
+    unless the condition, or else the table, says `"case": "exact"`. A comparison asked of the company's own system
+    (a list, a record) and an expression (`expr`) compare as written."""
+    return ((c or {}).get("case") or (table or {}).get("case") or "fold") != "exact"
+
+
+def _cf(v, fold):
+    return v.casefold() if fold and isinstance(v, str) else v
+
+
+def filter_holds(c, args, landing=None, fold=False):
     """Whether every value of the condition's field passes its list: the first line that matches decides."""
     field, kind = str(c.get("field") or ""), c.get("as", "text")
     root = (landing or {}) if field.split(".")[0].rstrip("[]") in LANDING else args
@@ -1539,7 +1559,7 @@ def filter_holds(c, args, landing=None):
             seen = got
             if kind == "url" and word == "deny" and ":" not in pat[0]:   # 3.2.0: a deny that names no port denies on
                 seen = (got[0].rsplit(":", 1)[0],) + tuple(got[1:])      # every port; an allow, on the scheme's own only
-            if len(pat) == len(seen) and all(_wild(p, g) for p, g in zip(pat, seen)):
+            if len(pat) == len(seen) and all(_wild(_cf(p, fold), _cf(g, fold)) for p, g in zip(pat, seen)):
                 verdict = word == "allow"
                 break
         if not verdict:
