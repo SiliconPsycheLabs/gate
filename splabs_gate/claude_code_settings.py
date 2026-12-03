@@ -31,7 +31,6 @@ import sys
 from pathlib import Path
 
 
-FOLD = sys.platform in ("darwin", "win32")      # file systems that do not tell letter case apart
 FILE_TOOLS = {"Read": "read", "Edit": "write", "Write": "write", "MultiEdit": "write", "NotebookEdit": "write"}
 RULE = re.compile(r"^([A-Za-z_][\w-]*)(?:\((.*)\))?$")
 
@@ -202,10 +201,9 @@ def from_settings(perms, cwd, shell_commands=None):
             out_doors[d] = {"form": {}}
             notes.append(f"{d}: opened with an empty form; its real form comes from the server's tool list")
     table = {"table": "imported_claude_code", "containers": {**final, **hosts},
-             "schemas": {"shell": {"cwd": cwd, "containers": paths, "devices": ["/dev/null"], "commands": cmds,
-                                   "case_insensitive": FOLD},
-                         "path_read": {"cwd": cwd, "containers": paths, "case_insensitive": FOLD},
-                         "path_write": {"cwd": cwd, "containers": paths, "case_insensitive": FOLD}},
+             "schemas": {"shell": {"cwd": cwd, "containers": paths, "devices": ["/dev/null"], "commands": cmds},
+                         "path_read": {"cwd": cwd, "containers": paths},
+                         "path_write": {"cwd": cwd, "containers": paths}},
              "doors": out_doors,
              "source": "imported from a Claude Code settings file (permissions)"}
     return table, notes

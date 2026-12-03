@@ -33,28 +33,34 @@ GLOB = set("*?[")
 REVISION = __import__("re").compile(r"[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]*")    # HEAD, main~2, v1.0, a1b2c3d
 
 
-def _container(path, containers, fold=False):
+def _container(path, containers, fold=False, exact=()):
     """The longest container that holds `path`; a path with a part named `.git` belongs to the repository's `.git`
     container (`reader_path.git_folder`). With `fold` names are compared case-folded."""
     try:
         from .reader_path import git_folder                  # the engine's package
     except ImportError:
         from reader_path import git_folder                   # the research folder
-    git = git_folder(path, containers, fold)
+    git = git_folder(path, containers, fold, exact)
     if git is not None:
         return git
-    best, k = None, _name_key(path, fold)
+    best = None
     for c in containers:
-        kc = _name_key(c, fold)
+        f = fold and c not in exact                    # 3.3.0: a container may ask for the exact comparison
+        k, kc = _name_key(path, f), _name_key(c, f)
         if k == kc or k.startswith(kc.rstrip("/") + "/"):
             if best is None or len(c) > len(best):
                 best = c
     return best
 
 
-def _under(path, containers, fold=False):
-    k = _name_key(path, fold)
-    return [c for c in containers if _name_key(c, fold) == k or _name_key(c, fold).startswith(k.rstrip("/") + "/")]
+def _under(path, containers, fold=False, exact=()):
+    out = []
+    for c in containers:
+        f = fold and c not in exact
+        k, kc = _name_key(path, f), _name_key(c, f)
+        if kc == k or kc.startswith(k.rstrip("/") + "/"):
+            out.append(c)
+    return out
 
 
 class _Line:
@@ -64,16 +70,17 @@ class _Line:
         self.destroyer = False                  # the line holds a command that deletes, whatever it finds to delete
         self.containers = [os.path.realpath(c) for c in schema["containers"]]
         self.fold = bool(schema.get("case_insensitive"))      # the agent's file system does not tell case apart
+        self.exact = frozenset(os.path.realpath(c) for c in schema.get("case_exact") or ())   # 3.3.0: exact by request
 
     def own(self, path):
         """Whether the path is a container by itself (a file such as `.env`), its name read as the file system reads it."""
-        k = _name_key(path, self.fold)
-        return any(_name_key(c, self.fold) == k for c in self.containers)
+        return any(_name_key(c, f) == _name_key(path, f) for c in self.containers
+                   for f in (self.fold and c not in self.exact,))
 
     def add(self, kind, path):
         if path in self.s.get("devices", []):
             return
-        c = _container(path, self.containers, self.fold)
+        c = _container(path, self.containers, self.fold, self.exact)
         if c is None:
             raise Closed(f"{path} is outside every container")
         self.ops.add((kind, c, ""))
@@ -83,7 +90,7 @@ class _Line:
         cur = path
         while True:
             cur = os.path.dirname(cur)
-            c = _container(cur, self.containers, self.fold)
+            c = _container(cur, self.containers, self.fold, self.exact)
             if c is None:
                 break
             if cur == c:
@@ -101,7 +108,7 @@ class _Line:
             self.pass_through(cur)
 
     def pass_through(self, d):
-        c = _container(d, self.containers, self.fold)
+        c = _container(d, self.containers, self.fold, self.exact)
         if c is not None:
             self.ops.add(("read", c, ""))
 
@@ -140,7 +147,7 @@ class _Line:
             from .reader_path import git_folder
         except ImportError:
             from reader_path import git_folder
-        git = git_folder(entry, self.containers, self.fold) or git_folder(real, self.containers, self.fold)
+        git = git_folder(entry, self.containers, self.fold, self.exact) or git_folder(real, self.containers, self.fold, self.exact)
         if git is not None and kind in ("write", "edit", "make", "delete", "tree_delete", "place"):
             self.ops.add(("delete" if "delete" in kind else "write", git, ""))   # a nested `.git` is git's own
         if kind == "look":                              # the entry is looked at, a final link is not followed
@@ -156,7 +163,7 @@ class _Line:
         if kind == "tree_names":                       # a walk that reads names, never contents (find, git status)
             self.add("read", real if os.path.isdir(real) else os.path.dirname(real))
             if os.path.isdir(real):                     # a folder closed inside it is still not entered; a file closed by
-                for c in _under(real, self.containers, self.fold):  # itself is only named by the folder that holds it
+                for c in _under(real, self.containers, self.fold, self.exact):  # itself is only named by the folder that holds it
                     if os.path.isdir(c) or not os.path.lexists(c):
                         self.add("read", c)
             return
@@ -173,7 +180,7 @@ class _Line:
             target = real if os.path.isdir(real) or self.own(real) else os.path.dirname(real)
             self.add("read", target)
             if kind == "tree_read" and os.path.isdir(real):
-                for c in _under(real, self.containers, self.fold):
+                for c in _under(real, self.containers, self.fold, self.exact):
                     self.add("read", c)
         elif kind in ("write", "edit"):
             if kind == "edit" and not os.path.exists(real):
@@ -189,9 +196,9 @@ class _Line:
                 return                                  # the name is already there: the system makes nothing
             self.add("write", parent)
         elif kind == "tree_delete_inside":               # entries inside the directory, not the directory itself
-            hit = {_container(os.path.dirname(g), self.containers, self.fold) for g in self.gone}
-            own = _container(real, self.containers, self.fold)     # the container that holds the directory, when it is not one itself
-            for c in set(_under(real, self.containers, self.fold)) | ({own} if own else set()):
+            hit = {_container(os.path.dirname(g), self.containers, self.fold, self.exact) for g in self.gone}
+            own = _container(real, self.containers, self.fold, self.exact)     # the container that holds the directory, when it is not one itself
+            for c in set(_under(real, self.containers, self.fold, self.exact)) | ({own} if own else set()):
                 self.add("read", c)
             for c in hit:                               # find -delete deletes what it matches: a folder with no match loses nothing
                 if c is not None:
@@ -201,7 +208,7 @@ class _Line:
                 return                                  # nothing there: nothing is deleted
             self.add("delete", parent)
             if kind == "tree_delete" and os.path.isdir(entry) and not os.path.islink(entry):
-                for c in _under(real, self.containers, self.fold):
+                for c in _under(real, self.containers, self.fold, self.exact):
                     self.add("read", c)
                     self.add("delete", c)
         else:
@@ -267,6 +274,8 @@ class _Line:
     def command(self, words):
         t = self.s["commands"]
         name, rest = words[0], words[1:]
+        if self.fold:                                  # 3.3.0: `CAT` is `cat` where names are compared in lower case
+            name = name.casefold()
         if name == "cd":
             return self.cd(rest)
         if "/" in name:
@@ -628,7 +637,7 @@ def read_shell(text, schema):
     if line.gone:                               # what the line destroys, per container: files and directories
         count = {}
         for e in line.gone:
-            c = _container(os.path.dirname(e), line.containers, line.fold)
+            c = _container(os.path.dirname(e), line.containers, line.fold, line.exact)
             if c is None:
                 raise Closed(f"{e} is outside every container")
             k = "destroy_dirs" if os.path.isdir(e) and not os.path.islink(e) else "destroy_files"

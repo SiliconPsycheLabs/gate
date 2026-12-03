@@ -21,9 +21,7 @@ The starter tables are written for this machine: the folder the agent works in (
 read, written and cleaned; the home folder can be read except the places that hold credentials; the temporary folders
 can be written; the gate's own folder (`$GATE`) cannot be touched; the agents' hook settings can only be read; and a
 shell line that names them, or that switches the gate off or to shadow, does not pass. Every shell line is read by the
-shell reader against the same folders; a line it cannot read is `shell_unread`, answered by the person's
-setting (`splabs-gate shell`), and `splabs-gate sandbox on` (`splabs_gate.sandbox`) has Claude Code's own sandbox hold
-the same folders for what a line runs. A patch (`apply_patch`) is
+shell reader against the same folders; a line it cannot read is `shell_unread` and goes to a person. A patch (`apply_patch`) is
 asked file by file. The tables are files the person edits; the tokens `$HOME`, `$PROJECT`, `$TMP` and `$GATE` in a
 folder name are replaced at each call.
 
@@ -65,8 +63,7 @@ def user_home() -> str:
 def read_config(base: Path | None = None) -> dict:
     """`config.toml`, read with tomllib. A missing or unreadable file reads as shadow mode."""
     base = base or home()
-    cfg = {"mode": "shadow", "tables": dict(TABLES), "permissions": dict(PERMISSIONS), "shell_unread": "ask",
-           "sandbox": False}
+    cfg = {"mode": "shadow", "tables": dict(TABLES), "permissions": dict(PERMISSIONS)}
     path = base / "config.toml"
     try:
         import tomllib
@@ -76,9 +73,6 @@ def read_config(base: Path | None = None) -> dict:
         return cfg
     if raw.get("mode") in MODES:
         cfg["mode"] = raw["mode"]
-    if raw.get("shell_unread") in SHELL_UNREAD:
-        cfg["shell_unread"] = raw["shell_unread"]
-    cfg["sandbox"] = raw.get("sandbox") is True
     for agent, spec in (raw.get("agents") or {}).items():
         if isinstance(spec, dict):
             if spec.get("table"):
@@ -88,28 +82,14 @@ def read_config(base: Path | None = None) -> dict:
     return cfg
 
 
-def write_config(mode: str | None = None, base: Path | None = None, shell_unread: str | None = None,
-                 sandbox: bool | None = None) -> Path:
-    """Writes config.toml; a setting not given keeps its value."""
+def write_config(mode: str, base: Path | None = None) -> Path:
     base = base or home()
-    cur = read_config(base)
-    mode = mode or cur["mode"]
-    shell_unread = shell_unread or cur["shell_unread"]
-    sandbox = cur["sandbox"] if sandbox is None else bool(sandbox)
     if mode not in MODES:
         raise ValueError(f"mode is one of {', '.join(MODES)}")
-    if shell_unread not in SHELL_UNREAD:
-        raise ValueError(f"shell_unread is one of {', '.join(SHELL_UNREAD)}")
     text = (
         "# splabs-gate settings. The mode is changed with `splabs-gate mode <shadow|enforce|decide>` in your own\n"
         "# terminal: loosening it asks you to confirm there, never through an agent.\n"
         f'mode = "{mode}"\n'
-        "# A shell line the gate cannot read (a command it does not know, one that runs other code, a variable): in\n"
-        "# enforce and decide, ask = a person confirms it, agent = the agent's own permission rules decide,\n"
-        "# deny = refused. Changed with `splabs-gate shell <ask|agent|deny>`.\n"
-        f'shell_unread = "{shell_unread}"\n'
-        "# true when `splabs-gate sandbox on` has written the folders into Claude Code's own sandbox.\n"
-        f"sandbox = {'true' if sandbox else 'false'}\n"
     ) + "".join(f'\n[agents.{a}]\ntable = "{TABLES[a]}"\npermissions = "{PERMISSIONS[a]}"\n' for a in AGENTS)
     path = base / "config.toml"
     _atomic_write(path, text)
@@ -149,7 +129,6 @@ AGENT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json", ".clau
 # builds a name piece by piece is not caught; the command that loosens the gate asks a person at a terminal anyway
 # (`splabs_gate.cli.confirmed_by_person`), and for a team Claude Code's managed settings pin the hook.
 SELF_PROTECT = (".splabs-gate", "splabs-gate mode", "splabs-gate uninstall", "splabs-gate tools", "splabs-gate apply",
-                "splabs-gate shell", "splabs-gate sandbox",
                 "splabs_gate.cli",
                 "splabs_gate.local", "disableAllHooks", ".claude/settings.json", ".claude/settings.local.json",
                 ".claude.json", ".codex/hooks.json", ".codex/config.toml", "openclaw.json")
@@ -193,7 +172,7 @@ def _shell_door() -> dict:
     """The shell line is read by the shell reader (`gate_table.reader_shell`) against the same folders as the
     file tools: a line that reaches a closed folder does not pass, whatever tool it uses. A line the reader cannot read
     (a command it does not know, one that runs other code, a variable) does not pass either, with the rule
-    `shell_unread`: what the hook answers for it is the person's setting (`shell_unread` in config.toml)."""
+    `shell_unread`: it goes to a person."""
     return {"does": "a shell line, read against the folders; a line that names the gate's own files does not pass",
             "language": "shell", "arg": "command",
             "form": {"command": "string"},
@@ -349,8 +328,6 @@ def expand(table: dict, project: str) -> dict:
     schema = dict(table.get("schema") or {})
     schema["cwd"] = subs["$PROJECT"]
     schema["containers"] = sorted(containers)
-    if CASE_INSENSITIVE:                    # macOS: `~/.AWS` is `~/.aws`, so names are compared case-folded
-        schema["case_insensitive"] = True
     t["schema"] = schema
     t["schemas"] = {"path_read": schema, "path_write": schema,
                     "shell": {**schema, "devices": list(SHELL_DEVICES), "home": subs["$HOME"],
@@ -358,8 +335,6 @@ def expand(table: dict, project: str) -> dict:
     return t
 
 
-# The file system of a Mac does not tell letter case apart by default (Windows has its own reader, `_win_reader`).
-CASE_INSENSITIVE = sys.platform == "darwin"
 SHELL_DEVICES = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin")
 _SHELL_COMMANDS: dict | None = None
 
@@ -476,7 +451,6 @@ def path_readers() -> dict:
 # A shell line the reader could not read: the engine says "statement not understood" (a command it does not know, one
 # that runs other code, an expansion, a construct it does not model) or has no reader for the shell.
 UNREAD = ("statement not understood", "no reader for shell")
-SHELL_UNREAD = ("ask", "agent", "deny")
 
 
 def unread(rec: dict) -> bool:
@@ -511,7 +485,8 @@ def decide_door(table: dict, door: str, args: dict, cwd: str, agent: str = "clau
 
 def permission(perms: dict, tool: str, tool_input) -> dict | None:
     """The first permission rule whose tool matches and whose `match` is found (and `unless` is not) in the named
-    field (`*`: the whole input as sorted JSON). None when no rule matches."""
+    field (`*`: the whole input as sorted JSON), in any letters unless the rule says `"case": "exact"`. None when no
+    rule matches."""
     ti = tool_input if isinstance(tool_input, dict) else {}
     whole = json.dumps(ti, sort_keys=True, default=str)
     for r in perms.get("rules", []):
@@ -521,9 +496,10 @@ def permission(perms: dict, tool: str, tool_input) -> dict | None:
             continue
         field = r.get("field", "*")
         text = whole if field == "*" else str(ti.get(field, ""))
-        if r.get("match") and not re.search(r["match"], text):
+        flags = 0 if r.get("case") == "exact" else re.IGNORECASE    # letter case: the engine's one rule (3.4.0)
+        if r.get("match") and not re.search(r["match"], text, flags):
             continue
-        if r.get("unless") and re.search(r["unless"], text):
+        if r.get("unless") and re.search(r["unless"], text, flags):
             continue
         return {"decision": r["decision"], "rule": r.get("id", ""), "reason": r.get("reason", "")}
     return None
@@ -719,21 +695,11 @@ def _pre(decision: str, reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
-def unread_answer(cfg: dict, agent: str, reason: str) -> dict | None:
-    """The answer for a shell line the gate could not read, by the person's setting. With Claude Code's sandbox
-    on (`splabs-gate sandbox on`), the system holds the same folders for every program the line starts, so the line is
-    left to the agent's own rules. Codex cannot ask a person from a hook: its `ask` is a refusal that says so."""
-    why = (f"the gate cannot see which files this shell line reaches ({reason.split(': ', 1)[-1]}), so it cannot "
+def unread_answer(agent: str, reason: str) -> dict:
+    """A shell line the gate could not read goes to a person. Codex cannot ask a person from a hook: there it is
+    refused, and the model reads that a person runs it."""
+    why = (f"the gate cannot read which files this shell line reaches ({reason.split(': ', 1)[-1]}), so it cannot "
            "check it against the folder rules")
-    sandboxed = False
-    if cfg.get("sandbox") and agent == "claude-code":
-        from .sandbox import is_on                  # the settings file still holds it: a person may have edited it since
-        sandboxed = is_on()
-    choice = "agent" if sandboxed else cfg.get("shell_unread", "ask")
-    if choice == "agent":
-        return None
-    if choice == "deny":
-        return _pre("deny", f"DENIED by the gate (shell_unread): {why}")
     if agent == "codex":
         return _pre("deny", f"DENIED by the gate (shell_unread): {why}. Codex cannot ask a person from a hook: ask "
                             "the person to run it.")
@@ -778,7 +744,7 @@ def handle(event: dict, agent: str = "claude-code", base: Path | None = None) ->
         if not (agent == "codex" and decision == "allow"):
             answer = _pre(decision, reason)
     elif mode in ("enforce", "decide") and unread_line:
-        answer = unread_answer(cfg, agent, rec["reason"])
+        answer = unread_answer(agent, rec["reason"])
 
     record({"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "agent": agent,
             "session": str(event.get("session_id") or "")[:120], "cwd": cwd, "tool": tool, "door": rec["door"],

@@ -1,8 +1,7 @@
 """splabs-gate on a developer's machine: the folder rules reach the shell.
 
-Layer 1, the gate: the shell line is read by the shell reader against the same folders as the file tools; a line that
-reaches a closed folder does not pass, a line the reader cannot read is `shell_unread` and the person's setting answers
-it. Layer 2, outside the gate: `splabs-gate sandbox on` writes the same folders into Claude Code's own sandbox.
+The shell line is read by the shell reader against the same folders as the file tools: a line that reaches a closed
+folder does not pass, a line the reader cannot read is `shell_unread` and goes to a person.
 """
 import json
 import sys
@@ -16,7 +15,7 @@ pytest.importorskip("bashlex")
 
 import sqlite3  # noqa: E402
 
-from splabs_gate import cli, local as L, sandbox as SB  # noqa: E402
+from splabs_gate import cli, local as L  # noqa: E402
 
 
 @pytest.fixture
@@ -68,31 +67,29 @@ def _answer(out):
 @pytest.mark.parametrize("line", ["cat ~/.aws/credentials", "cat {home}/.aws/credentials", "grep -r key ~/.aws",
                                   "cp ~/.aws/credentials /tmp/x", "tail -n 3 ~/.ssh/id_ed25519",
                                   "echo x >> ~/.zshrc", "sed -i s/a/b/ ~/.claude/settings.json"])
-def test_a_line_that_reaches_a_closed_folder_is_denied_whatever_the_setting(machine, line):
+def test_a_line_that_reaches_a_closed_folder_is_denied(machine, line):
     home, proj = machine
     _secret(home)
     (home / ".ssh").mkdir()
     (home / ".ssh" / "id_ed25519").write_text("k")
-    _init("enforce")
-    for choice in ("ask", "agent", "deny"):
-        L.write_config(shell_unread=choice)
+    for mode in ("enforce", "decide"):
+        _init(mode)
+        L.write_config(mode)
         out = L.handle(_event("Bash", {"command": line.format(home=home)}, proj))
-        assert _answer(out) == "deny", (line, choice, out)
+        assert _answer(out) == "deny", (line, mode, out)
 
 
 @pytest.mark.parametrize("line", ["cat ~/.a?s/cred*", "D=~/.aws; cat $D/credentials", "python3 read.py", "npm test",
                                   "cat $(echo ~/.aws/credentials)", "eval 'cat ~/.aws/credentials'"])
-def test_a_line_the_reader_cannot_read_goes_by_the_setting(machine, line):
+def test_a_line_the_reader_cannot_read_goes_to_a_person(machine, line):
     home, proj = machine
     _secret(home)
     _init("enforce")
     rec = L.decide(L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json"), "Bash", {"command": line},
                    str(proj))
     assert rec["outcome"] == "nopass" and rec["rule"] == "shell_unread", rec
-    for choice, want in (("ask", "ask"), ("deny", "deny"), ("agent", None)):
-        L.write_config(shell_unread=choice)
-        assert _answer(L.handle(_event("Bash", {"command": line}, proj))) == want, (line, choice)
-    L.write_config(shell_unread="ask")                       # Codex cannot ask a person from a hook: refused
+    assert _answer(L.handle(_event("Bash", {"command": line}, proj))) == "ask", line
+    # Codex cannot ask a person from a hook: refused
     out = L.handle(_event("Bash", {"command": line}, proj), "codex")["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny" and "ask the person to run it" in out["permissionDecisionReason"]
 
@@ -127,8 +124,7 @@ def test_decide_lets_the_persons_permission_rule_answer_an_unread_line(machine):
 def test_self_protection_still_reads_the_text_before_the_line(machine):
     home, proj = machine
     _init("enforce")
-    for line in ("splabs-gate mode shadow", "python -m splabs_gate.cli uninstall", "splabs-gate shell agent",
-                 "splabs-gate sandbox off"):
+    for line in ("splabs-gate mode shadow", "python -m splabs_gate.cli uninstall", "sed -i s/a/b/ ~/.splabs-gate/x"):
         out = L.handle(_event("Bash", {"command": line}, proj))["hookSpecificOutput"]
         assert out["permissionDecision"] == "deny" and "self_protection" in out["permissionDecisionReason"], line
 
@@ -151,83 +147,15 @@ def test_an_earlier_table_is_upgraded_to_read_the_shell_unless_the_person_turned
     assert "claude_code.json" not in L.upgrade_tables()
 
 
-def test_on_macos_a_name_in_other_letters_is_the_same_folder(machine, monkeypatch):
+def test_names_are_compared_in_lower_case_unless_a_rule_asks_for_the_exact_case(machine):
     home, proj = machine
     _init()
     table = L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json")
-    monkeypatch.setattr(L, "CASE_INSENSITIVE", True)
-    for tool, ti in (("Read", {"file_path": f"{home}/.AWS/credentials"}), ("Bash", {"command": "cat ~/.SSH/id_rsa"})):
+    for tool, ti in (("Read", {"file_path": f"{home}/.AWS/credentials"}), ("Bash", {"command": "cat ~/.SSH/id_rsa"}),
+                     ("Bash", {"command": "CAT ~/.aws/credentials"}), ("Bash", {"command": "ls ~/.SPLABS-GATE"}),
+                     ("Bash", {"command": "echo x > ~/.Claude/Settings.json"})):
         assert L.decide(table, tool, ti, str(proj))["outcome"] == "nopass", (tool, ti)
-
-
-def test_the_setting_is_kept_when_the_mode_changes_and_loosening_it_needs_a_person(machine, monkeypatch):
-    home, proj = machine
-    _init()
-    assert cli.main(["shell", "deny"]) == 0                    # tightening: no confirmation
-    cli.main(["mode", "enforce"])
-    assert L.read_config()["shell_unread"] == "deny" and L.read_config()["mode"] == "enforce"
-    monkeypatch.setenv("CLAUDECODE", "1")                      # an agent cannot loosen it
-    assert cli.main(["shell", "agent"]) == 1 and L.read_config()["shell_unread"] == "deny"
-    monkeypatch.delenv("CLAUDECODE")
-    monkeypatch.setattr(cli, "confirmed_by_person", lambda what: True)
-    assert cli.main(["shell", "agent"]) == 0 and L.read_config()["shell_unread"] == "agent"
-
-
-# ---------------------------------------------------------------- layer 2: Claude Code's own sandbox
-
-def test_the_folders_compile_to_the_sandbox_settings(machine):
-    home, proj = machine
-    _init()
-    lists = SB.compile_table(L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json"))
-    gate = "~/.splabs-gate"
-    for c in (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".netrc", ".git-credentials"):
-        assert f"~/{c}" in lists["denyRead"] and f"~/{c}" in lists["denyWrite"], c
-    assert gate in lists["denyRead"] and gate in lists["denyWrite"]
-    assert "/etc/shadow" in lists["denyRead"]
-    assert "~/.claude/settings.json" in lists["denyWrite"] and "~/.claude/settings.json" not in lists["denyRead"]
-    assert "/tmp" in lists["allowWrite"]
-    assert "~" not in lists["denyWrite"] and "/var" not in lists["denyWrite"]     # they hold writable folders
-    assert "$PROJECT/.git" in lists["left_out"] and "$PROJECT" in lists["left_out"]
-    assert lists == SB.compile_table(L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json"))
-
-
-def test_sandbox_on_and_off_keep_the_persons_own_settings(machine, monkeypatch):
-    home, proj = machine
-    settings = home / ".claude" / "settings.json"
-    settings.write_text(json.dumps({"model": "x", "sandbox": {"filesystem": {"denyRead": ["~/private"]},
-                                                              "network": {"allowedDomains": ["github.com"]}}}))
-    _init("enforce")
-    assert cli.main(["sandbox", "on"]) == 0
-    data = json.loads(settings.read_text())
-    sb = data["sandbox"]
-    assert sb["enabled"] is True and sb["failIfUnavailable"] is True and sb["allowUnsandboxedCommands"] is False
-    assert sb["filesystem"]["denyRead"][0] == "~/private" and "~/.aws" in sb["filesystem"]["denyRead"]
-    assert sb["network"] == {"allowedDomains": ["github.com"]} and data["model"] == "x"
-    assert data["hooks"]["PreToolUse"]                         # the hook stays: layer 1 still answers first
-    assert L.read_config()["sandbox"] is True and SB.is_on()
-    assert _answer(L.handle(_event("Bash", {"command": "npm test"}, proj))) is None        # the system holds the folders
-    _secret(home)
-    assert _answer(L.handle(_event("Bash", {"command": "cat ~/.aws/credentials"}, proj))) == "deny"
-    assert _answer(L.handle(_event("Bash", {"command": "npm test"}, proj), "codex")) == "deny"   # not Codex's sandbox
-
-    monkeypatch.setenv("CLAUDECODE", "1")
-    assert cli.main(["sandbox", "off"]) == 1 and SB.is_on()   # an agent cannot turn it off
-    monkeypatch.delenv("CLAUDECODE")
-    monkeypatch.setattr(cli, "confirmed_by_person", lambda what: True)
-    assert cli.main(["sandbox", "off"]) == 0
-    after = json.loads(settings.read_text())
-    assert after["sandbox"] == {"filesystem": {"denyRead": ["~/private"]}, "network": {"allowedDomains": ["github.com"]}}
-    assert L.read_config()["sandbox"] is False
-    assert _answer(L.handle(_event("Bash", {"command": "npm test"}, proj))) == "ask"
-
-
-def test_a_sandbox_the_person_switched_off_by_hand_is_not_trusted(machine):
-    home, proj = machine
-    _init("enforce")
-    cli.main(["sandbox", "on"])
-    settings = home / ".claude" / "settings.json"
-    data = json.loads(settings.read_text())
-    data["sandbox"]["allowUnsandboxedCommands"] = True          # commands may now leave the sandbox
-    settings.write_text(json.dumps(data))
-    assert not SB.is_on()
-    assert _answer(L.handle(_event("Bash", {"command": "npm test"}, proj))) == "ask"
+    exact = json.loads(json.dumps(table))
+    exact["containers"]["$HOME/.aws"] = {"case": "exact"}      # this folder is matched only as written
+    assert L.decide(exact, "Read", {"file_path": f"{home}/.AWS/credentials"}, str(proj))["outcome"] == "pass"
+    assert L.decide(exact, "Read", {"file_path": f"{home}/.aws/credentials"}, str(proj))["outcome"] == "nopass"

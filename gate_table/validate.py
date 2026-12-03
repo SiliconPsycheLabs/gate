@@ -164,7 +164,17 @@ def problems(table):
         return ["a table needs \"doors\": the functions and language doors the agent may use"]
     for i, c in enumerate(table.get("every_door", []) or []):
         _condition(c, f"every door, condition {i + 1}", None, table, out)
+    # 3.3.0: letter case is one rule of the engine, "fold" (lower case, the default) or "exact"; anything else would
+    # silently fold, so the table is refused
     cs = table.get("containers", {})
+    places = [("the table", table)] + [(f"container {k}", c) for k, c in (cs.items() if isinstance(cs, dict) else [])]
+    for name, d in table["doors"].items():
+        if isinstance(d, dict):
+            places += [(f"{name}, condition {i + 1}", c) for i, c in enumerate(d.get("requires") or [])]
+    places += [(f"every door, condition {i + 1}", c) for i, c in enumerate(table.get("every_door") or [])]
+    for where, d in places:
+        if isinstance(d, dict) and "case" in d and d["case"] not in ("fold", "exact"):
+            out.append(f"{where}: \"case\" is \"fold\" (names and texts compared in lower case) or \"exact\"")
     for key, c in (cs.items() if isinstance(cs, dict) else enumerate(cs if isinstance(cs, list) else [])):
         if isinstance(c, dict) and "decoy" in c and not (isinstance(c["decoy"], str) and c["decoy"].strip()):
             out.append(f"container {key}: \"decoy\" is the text the agent reads instead of the reason, and it is not empty")

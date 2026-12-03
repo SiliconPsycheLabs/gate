@@ -559,56 +559,6 @@ def cmd_mode(args) -> int:
     return 0
 
 
-def cmd_shell(args) -> int:
-    """What the hook answers for a shell line the gate cannot read: ask, agent or deny."""
-    cfg = L.read_config()
-    cur = cfg["shell_unread"]
-    if args.choice is None:
-        print(f"A shell line the gate cannot read: {cur} (sandbox {'on' if cfg['sandbox'] else 'off'}).")
-        print("  ask    a person confirms it (Codex cannot ask from a hook: refused, the person runs it)")
-        print("  agent  the agent's own permission rules decide; the folder rules do not reach what it runs")
-        print("  deny   refused")
-        return 0
-    order = {"deny": 2, "ask": 1, "agent": 0}
-    if args.choice == cur:
-        print(f"Already {cur}.")
-        return 0
-    if order[args.choice] < order[cur] and not confirmed_by_person(
-            f"Let shell lines the gate cannot read go by {args.choice} instead of {cur}"):
-        return 1
-    L.write_config(shell_unread=args.choice)
-    print(f"A shell line the gate cannot read: {args.choice}.")
-    return 0
-
-
-def cmd_sandbox(args) -> int:
-    """The folders of the Claude Code table written into Claude Code's own sandbox."""
-    from . import sandbox as SB
-    base = L.home()
-    if args.action == "show":
-        cfg = L.read_config(base)
-        table = L.load_table(base / "tables" / cfg["tables"].get("claude-code", L.TABLES["claude-code"]))
-        lists = SB.compile_table(table)
-        print(f"Claude Code sandbox: {'on' if SB.is_on(base) else 'off'} ({claude_settings_path()})")
-        for k in SB.KEYS:
-            print(f"  {k:10} {', '.join(lists[k]) or '-'}")
-        print(f"  left to the gate's reading of the line: {', '.join(lists['left_out']) or '-'}")
-        return 0
-    if args.action == "on":
-        lists = SB.turn_on(base)
-        print(f"Claude Code sandbox on ({claude_settings_path()}): {len(lists['denyRead'])} folders closed, "
-              f"{len(lists['denyWrite'])} read only, {len(lists['allowWrite'])} writable outside the project.")
-        print("Every program a shell line starts now meets the same folders as the gate. A shell line the gate cannot")
-        print("read is left to Claude Code's own rules. The shell's network goes through Claude Code's proxy, which asks")
-        print("you for each new host. Claude Code refuses to start when the sandbox cannot run (on Linux it needs")
-        print("bubblewrap and socat). Restart Claude Code to load it.")
-        return 0
-    if not confirmed_by_person("Turn off the Claude Code sandbox the gate wrote"):
-        return 1
-    print("Claude Code sandbox: " + ("removed what the gate wrote." if SB.turn_off(base) else "nothing of the gate's was there."))
-    return 0
-
-
 def cmd_tools(args) -> int:
     base = L.home()
     if args.action == "add":
@@ -950,12 +900,6 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("mode", help="shadow | enforce | decide")
     s.add_argument("mode", choices=L.MODES)
     s.set_defaults(fn=cmd_mode)
-    s = sub.add_parser("shell", help="a shell line the gate cannot read: ask | agent | deny")
-    s.add_argument("choice", nargs="?", choices=L.SHELL_UNREAD)
-    s.set_defaults(fn=cmd_shell)
-    s = sub.add_parser("sandbox", help="the gate's folders in Claude Code's own sandbox: show | on | off")
-    s.add_argument("action", nargs="?", choices=["show", "on", "off"], default="show")
-    s.set_defaults(fn=cmd_sandbox)
     s = sub.add_parser("tools", help="tools seen that are not in the menu")
     s.add_argument("action", nargs="?", choices=["list", "add"], default="list")
     s.add_argument("name", nargs="?")

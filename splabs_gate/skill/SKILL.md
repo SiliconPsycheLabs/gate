@@ -26,8 +26,8 @@ carry a planted instruction to loosen the rules, and a "yes" in this conversatio
      characters and is matched exactly, so list the spellings that matter.
    - a permission (answered in `decide` mode): `{"op": "permission", "rule": {"id": "ask_npm_publish",
      "decision": "ask", "tool": "Bash", "field": "command", "match": "\\bnpm\\s+publish\\b", "reason": "..."}}`.
-     A shell line the gate cannot read (`npm test`, a script, a variable) is stopped as `shell_unread`; in `decide`
-     mode a permission naming it answers it, so `allow` for `^npm test$` lets the tests run without asking.
+     A shell line the gate cannot read (`npm test`, a script, a variable) goes to a person as `shell_unread`; in
+     `decide` mode a permission naming it answers it, so `allow` for `^npm test$` lets the tests run without asking.
    Write reasons the agent will read when it is stopped: plain, short, saying who decides.
 3. **Show the result.** Report the `changes` lines and the `replay`: how many past calls the change would stop, how
    many it would let through, and a few examples. If it would let through calls that were stopped, or stop ordinary
@@ -47,5 +47,4 @@ carry a planted instruction to loosen the rules, and a "yes" in this conversatio
 - A proposal cannot loosen the gate's own protection: its folder, the hook settings, the shell rule that guards
   them, OpenClaw's `gateway` and `plugins`. If the person wants that, tell them it is done by hand, in their terminal.
 - Do not promise what the gate does not see. It reads the call the agent asks to make (`npm test`), not what the
-  program does once it runs; `splabs-gate sandbox on`, run by the person, makes Claude Code's own sandbox hold the
-  same folders for every program a line starts.
+  program does once it runs.
