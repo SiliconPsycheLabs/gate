@@ -178,6 +178,8 @@ def problems(table):
         if "decoy" in d and not ("closed" in d and isinstance(d["decoy"], str) and d["decoy"].strip()):
             out.append(f"{name}: a door's \"decoy\" answers its \"closed\": a closed door and a text that is not empty")
         ways = [k for k in ("requires", "closed", "language") if k in d]
+        if ways == ["requires", "language"]:       # 3.3.0: a language door may carry conditions, read around its text
+            ways = ["language"]
         if len(ways) > 1:
             out.append(f"{name}: a door has one of \"requires\", \"closed\", \"language\", not {' and '.join(ways)}")
         if "closed" in d and (not isinstance(d["closed"], str) or not d["closed"].strip()):

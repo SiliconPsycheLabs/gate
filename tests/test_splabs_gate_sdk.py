@@ -202,3 +202,38 @@ def test_the_run_label_goes_with_each_action_and_is_never_in_the_arguments(monke
     monkeypatch.setattr(hooks, "Gate", lambda **kw: sent.append(kw) or Gate(transport=ok, **kw))
     assert hooks.main(["--agent", "claude-code", "--table", "t", "--run", "from-arg"]) == 0
     assert sent[-2]["run"] == "from-arg" and sent[-1]["run"] == "from-arg"
+
+
+def test_an_agents_key_is_sent_in_place_of_the_account_key_and_the_table_may_be_left_out(monkeypatch):
+    """A key from the registry of agents (SPLABS_GATE_AGENT_KEY, or `agent_key=`) goes in the Authorization header;
+    with it no table has to be named, since the gate uses the agent's own. Nothing else changes for callers."""
+    from splabs_gate import client, hooks
+    used = []
+
+    def fake(url, token, timeout):
+        used.append(token)
+        return lambda path, body: (used.append(body) or (200, {"passes": True, "ref": "r"}))
+    monkeypatch.setattr(client, "_urllib_transport", fake)
+    for k in ("GATE_TABLE", "GATE_TOKEN", "SPLABS_GATE_AGENT_KEY", "GATE_RUN_LABEL", "MY_BOT_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    try:
+        Gate()
+        raise AssertionError("a gate with no table and no agent's key must not be made")
+    except ValueError as e:
+        assert "SPLABS_GATE_AGENT_KEY" in str(e)
+    monkeypatch.setenv("GATE_TOKEN", "psa_gate_account")
+    monkeypatch.setenv("SPLABS_GATE_AGENT_KEY", "psa_gate_bot")
+    Gate(session="s").decide("Bash", {"command": "ls"})
+    assert used[-2] == "psa_gate_bot" and "table" not in used[-1]
+    Gate(table="t", session="s", token="psa_gate_explicit").decide("Bash", {})        # a keyword token wins over the variable
+    assert used[-2] == "psa_gate_explicit" and used[-1]["table"] == "t"
+    Gate(session="s", agent_key="psa_gate_kw").decide("Bash", {})
+    assert used[-2] == "psa_gate_kw"
+    monkeypatch.delenv("SPLABS_GATE_AGENT_KEY")
+    Gate(table="t", session="s").decide("Bash", {})                                   # as before: the account's key
+    assert used[-2] == "psa_gate_account" and used[-1]["table"] == "t"
+    # the hook: --agent-key-env names the variable of one agent among several on the machine
+    monkeypatch.setenv("MY_BOT_KEY", "psa_gate_mybot")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}})))
+    assert hooks.main(["--agent", "claude-code", "--agent-key-env", "MY_BOT_KEY"]) == 0
+    assert used[-2] == "psa_gate_mybot" and "table" not in used[-1]

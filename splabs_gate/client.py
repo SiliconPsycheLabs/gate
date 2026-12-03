@@ -3,6 +3,9 @@
 Settings, each also a keyword of `Gate(...)`:
   GATE_URL      https://splabs.io (default)
   GATE_TOKEN    the account's key for agents (a `psa_gate_...` key from the console)
+  SPLABS_GATE_AGENT_KEY  the key of one agent of the console's registry (Agents; keyword `agent_key`), used in place
+                of GATE_TOKEN: the gate decides that agent's actions under the table it is bound to, so GATE_TABLE may
+                be left out (naming another table does not pass) and the tape names the registered agent
   GATE_TABLE    the rules table the agent works under
   GATE_SESSION  one name for every action of one task (default: one per process)
   GATE_AGENT    the agent's name, as it appears on the tape
@@ -29,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 BASE = "/api/gate/table/v1/manager"
+AGENT_KEY_ENV = "SPLABS_GATE_AGENT_KEY"
 PRINCIPAL = "_principal"    # whose the call is: set by the company's side, never by the model (gate 2.13.0)
 
 
@@ -100,11 +104,13 @@ class Gate:
     def __init__(self, table: Optional[str] = None, session: Optional[str] = None, agent: Optional[str] = None,
                  url: Optional[str] = None, token: Optional[str] = None, timeout: float = 10.0,
                  fail_closed: bool = True, transport: Optional[Callable[[str, dict], tuple[int, Any]]] = None,
-                 principal: Optional[dict] = None, run: Optional[str] = None):
+                 principal: Optional[dict] = None, run: Optional[str] = None, agent_key: Optional[str] = None):
         self.table = table or os.environ.get("GATE_TABLE", "")
         self.run = (run if run is not None else os.environ.get("GATE_RUN_LABEL", "")).strip()[:120]
-        if not self.table:
-            raise ValueError("name the rules table: Gate(table=...) or GATE_TABLE")
+        # an agent's key from the registry: the keyword, else the variable unless a token was given as a keyword
+        agent_key = agent_key or (None if token else os.environ.get(AGENT_KEY_ENV)) or None
+        if not self.table and not agent_key:          # a registered agent's key carries its table
+            raise ValueError(f"name the rules table: Gate(table=...) or GATE_TABLE, or give an agent's key ({AGENT_KEY_ENV})")
         self.session = session or os.environ.get("GATE_SESSION") or f"s-{uuid.uuid4().hex[:12]}"
         self.agent = agent or os.environ.get("GATE_AGENT", "agent")
         self.fail_closed = fail_closed
@@ -114,7 +120,7 @@ class Gate:
                 isinstance(k, str) and isinstance(v, str) and v for k, v in self.principal.items())):
             raise ValueError("the principal is an object of texts: {\"tenant\": \"acme\", \"credential\": \"crm-ro\"}")
         self._send = transport or _urllib_transport(url or os.environ.get("GATE_URL", "https://splabs.io"),
-                                                    token or os.environ.get("GATE_TOKEN", ""), timeout)
+                                                    agent_key or token or os.environ.get("GATE_TOKEN", ""), timeout)
 
     def decide(self, tool: str, args: dict, principal: Optional[dict] = None) -> Decision:
         """One action, before it runs. `principal` overrides the gate's own for this call (a harness that serves
@@ -124,6 +130,8 @@ class Gate:
         if who:
             args[PRINCIPAL] = dict(who)
         body = {"table": self.table, "session": self.session, "agent": self.agent, "tool": tool, "args": args}
+        if not self.table:                            # an agent's key: the gate uses the table the agent is bound to
+            del body["table"]
         if self.run:
             body["run"] = self.run
         try:
