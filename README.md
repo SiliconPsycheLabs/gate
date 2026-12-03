@@ -19,8 +19,191 @@ its own, the one that runs the gate on [splabs.io](https://splabs.io/products/ga
 pip install "git+https://github.com/SiliconPsycheLabs/gate"
 ```
 
-Python 3.10 or later. The package is `gate_table`; it needs `cel-python` (expressions), `sqlglot` (SQL), `bashlex`
-(shell) and `packaging` (pip).
+Python 3.11 or later. The package holds the engine (`gate_table`), the SDK (`splabs_gate`) and the `splabs-gate`
+command; it needs `cel-python` (expressions), `sqlglot` (SQL), `bashlex` (shell), `packaging` (pip) and `cryptography`
+(the signatures of the rule packs). To put the gate in front of Claude Code, Codex or OpenClaw on your own machine, see
+[below](#your-coding-agents-on-your-own-machine-splabs-gate).
+
+## Your coding agents, on your own machine: `splabs-gate`
+
+A deterministic gate in front of your coding agents (Claude Code, Codex and OpenClaw), on your own machine. Every
+tool call an agent is about to make is checked against your rules before it runs. It passes, or it does not pass with a fixed reason that the model
+reads. Nothing probabilistic decides: the same call on the same rules always gets the same answer. There is no
+server and no key, it works offline, and nothing is sent anywhere.
+
+```bash
+pipx install "git+https://github.com/SiliconPsycheLabs/gate"
+splabs-gate init
+splabs-gate test
+```
+
+`init` creates `~/.splabs-gate/`, which holds:
+
+- `config.toml`: the mode;
+- `gate.db`: the local log of every decision, in SQLite;
+- `tables/`: the starter rules, written for this machine.
+
+It then wires every agent it finds:
+
+| Agent | How | What you do once |
+|---|---|---|
+| Claude Code | a `PreToolUse` hook in `~/.claude/settings.json` | nothing |
+| Codex | the same hook in `~/.codex/hooks.json` | trust the hook in Codex's `/hooks` (Codex runs a hook only once it is trusted, and again after it changes) |
+| OpenClaw | the gate plugin, installed with `openclaw plugins install --link`, in local mode, and its entry in `~/.openclaw/openclaw.json` | restart the gateway |
+
+Every settings file is backed up first, your other settings and hooks are kept, and running `init` again changes
+nothing. If the `openclaw` command is not on your PATH, or your `openclaw.json` is written in JSON5 (comments,
+unquoted keys), `init` changes nothing there and prints the two steps to do by hand.
+
+### Changing the rules by talking to Claude
+
+`init` also installs the `/gate` skill in Claude Code, and registers the gate's local MCP server with Claude Code and
+Codex. Type, for example:
+
+```
+/gate don't let agents run terraform destroy, and keep src/generated read-only
+```
+
+Claude reads your rules, writes the change as a few precise operations, checks it with the gate's validator, and
+replays it on the decisions already in your log: "it would have stopped 3 calls that passed, here they are". Then it
+gives you a command. **Claude cannot apply the change.** You apply it in your own terminal:
+
+```
+splabs-gate proposals          # what is waiting
+splabs-gate apply p1a2b3c4     # shows the change and its effect on your log, then asks you to type yes
+splabs-gate reject p1a2b3c4    # drop it
+```
+
+This is on purpose. A document the agent reads could carry a planted instruction to loosen the rules, and a "yes"
+typed in the chat proves nothing. A proposal also cannot loosen the gate's own protection: its folder, the agents'
+hook settings, the shell rule that guards them, and OpenClaw's `gateway` and `plugins`. Those are changed by hand.
+
+The MCP tools are `list_rules`, `explain_decision` ("why was this stopped?"), `propose_rule`, `replay` and `apply`.
+`apply` only returns the command for you to run.
+
+### Rule packs
+
+```
+splabs-gate rules                 # the packs in this release, and where each is applied
+splabs-gate rules add no-rm-rf    # shows what it changes and what it would have stopped in your log, then asks
+```
+
+| Pack | What it does |
+|---|---|
+| `no-force-push` | A shell line holding `push --force` or `push -f ` does not pass. In `decide` mode, a regular expression also denies every form of force push. |
+| `no-push-main` | Pushes to `main` or `master` do not pass; the agent pushes its own branch. Matching is on exact text, so `push origin main-fix` also stops: name such branches differently. |
+| `no-secrets` | `.env` files, secret folders and vault and cloud token files are closed. Shell lines like `cat .env` and `printenv` do not pass. |
+| `no-rm-rf` | No recursive delete of an absolute path, the home folder, the parent folder or everything. `rm -rf build` still passes. |
+
+Every pack is signed. splabs-gate checks the signature against a key it carries, and refuses a pack that has been
+changed by a single byte, or signed with any other key. That holds for the packs in the package and for a pack file
+you receive later (`splabs-gate rules add path/to/pack.json`). Adding a newer version of a pack replaces its rules,
+it does not add them twice. The engine and these packs are free. Maintained packs, kept up to date from what agents
+try, come signed the same way, marked `"licence": "maintained"`.
+
+### A team's rules
+
+`splabs-gate team init` writes `.splabs-gate/team.json` in the repository. The team lists operations there (the same
+ones `/gate` proposes) for every agent (`"*"`) or for one, and commits the file. Each teammate's gate lays them over
+their own rules whenever an agent works in that repository.
+
+A repository can come from anyone, so **a team's rules may only tighten**. An operation that would let something
+through is left out: opening a tool, unblocking a text, removing an entry, an `allow`, or a folder right the
+person's rules do not give. The other operations still apply. `splabs-gate team check` shows what applies and what
+was left out. Agents can read the team's file but not write it.
+
+### Report
+
+`splabs-gate report` shows, for each agent, what passed, what did not pass, what was refused, what was asked of a
+person, and the rules that stopped the most calls. It also writes the same as a page, `~/.splabs-gate/report.html`.
+Nothing is sent anywhere.
+
+### Sharing with your own account (off unless you turn it on)
+
+Nothing leaves your machine by default. If you have an account on splabs.io and want your decisions in its console,
+next to your other agents:
+
+```
+splabs-gate share preview                       # exactly what would be sent, from your own log
+splabs-gate share on --key psa_gate_...          # shows it again, checks the key, asks you to type yes
+splabs-gate share send                           # sends what was recorded since; safe to repeat
+splabs-gate share off                            # stops, and forgets the key
+```
+
+Each decision sends:
+- the agent, and a hashed session id;
+- the tool and its arguments, as your log keeps them, with secrets already redacted (`--no-args` leaves the
+  arguments out);
+- the shape of the call;
+- the outcome, the rule and its reason;
+- the table and the time.
+
+Your home folder is written `~`. The folder the agent worked in is not sent. The machine is named by a random id,
+never by its host name. The hook itself never sends anything: only `share send` does.
+
+### Platforms
+
+Linux and macOS: Python 3.11 or newer. With `pipx` (above), or without it:
+`python3 -m pip install --user "git+https://github.com/SiliconPsycheLabs/gate"`. Windows: paths are compared the way Windows compares them
+(any case, `\` or `/`), the hook command is quoted for Windows, and the confirmation is read from the console. Before a release,
+the tests and a clean install run on all three.
+
+OpenClaw users who have Node but no Python cannot use local mode yet: the engine is Python. The plugin's remote mode
+works with Node alone.
+
+### Modes
+
+| Mode | What happens |
+|---|---|
+| `shadow` (default) | Every call is decided and recorded. Nothing is blocked. |
+| `enforce` | A call that does not pass is refused, and the model reads why. If the gate itself fails, the call is refused too. |
+| `decide` | As `enforce`. A call that passes also gets the permission table's answer: allow (no prompt), deny, or ask (a person confirms). |
+
+How "ask" reaches a person depends on the agent. Claude Code shows its own confirmation prompt. OpenClaw makes an
+approval request for the owner. Codex cannot ask from a hook, so the call is refused, and the model reads that a
+person runs this one.
+
+Moving to a stricter mode takes one command. Moving to a looser one (back to `shadow`), running `uninstall`, or
+adding a tool to the menu asks you to type `yes` in your own terminal. A command run by a coding agent is refused:
+an agent can never loosen its own gate.
+
+### The starter rules
+
+- **The project folder**, where Claude Code runs: read, write and delete.
+- **The home folder**: read. The places that hold credentials are closed (`~/.ssh`, `~/.aws`, `~/.gnupg`, cloud
+  and registry logins, `~/.netrc`, ...).
+- **The temporary folders**: write.
+- **The gate's own folder**: closed. The agents' hook settings (`~/.claude/settings.json`, the project's
+  `.claude/settings*.json`, Codex and OpenClaw settings) can be read but not written.
+- **Patches** (`apply_patch` in Codex and OpenClaw): checked file by file. A patch passes only if every file it adds,
+  changes, moves or deletes may be written.
+- **OpenClaw**: the rules of the plugin's starter table. `gateway` and `plugins` are closed, so the agent cannot
+  reconfigure the gateway or remove the gate. `exec` with `elevated` is closed. `read`, `write` and `edit` follow the
+  folders above.
+- **Shell lines**: recorded, and they pass, unless the line names the gate's own files or command, Claude Code's
+  `disableAllHooks`, or an agent's hook settings.
+- **Tools**: Claude Code's own tools are in the menu. An MCP tool is not in the menu until you add it with
+  `splabs-gate tools add NAME`. `splabs-gate tools` lists the ones the agent has asked for.
+
+The tables are plain JSON files in `~/.splabs-gate/tables/`. Edit them as you like; `init` never overwrites them.
+
+### What the gate does not see
+
+The gate reads the line an agent asks to run. It does not watch inside the program that runs: it sees `npm test`,
+not what the test script does. Codex does not send its hosted tools (such as web search) through hooks, so the gate
+does not see them. A shell line that builds the gate's file names piece by piece is not caught by the
+text rule. For a team, pin the hook with Claude Code's managed settings, so that it cannot be removed from a user's
+settings (Claude Code's managed settings, Codex's `requirements.toml`). `splabs-gate status` states all of this for
+each agent, next to the counts.
+
+### Commands
+
+```
+splabs-gate init | status | log [-n N] | test | mode MODE | tools [add NAME --agent AGENT]
+splabs-gate proposals | apply ID | reject ID | rules [list|show|add] | team [init|check] | report [--days N]
+splabs-gate share [on|off|preview|send]
+splabs-gate uninstall
+```
 
 ## Quick start
 
@@ -196,6 +379,7 @@ the gap instead of copying it.
 
 ## Claude Code
 
+On your own machine, with no server and no key, use `splabs-gate init` ([above](#your-coding-agents-on-your-own-machine-splabs-gate)).
 The hook in `splabs_gate.hooks` puts the gate in front of a Claude Code session (and of Codex CLI and Cursor): the agent
 runs it before every tool call, the gate decides the call against the session's table (which repositories GitHub calls
 may touch, which files are read only, which tools are closed), and each decision goes to the tape. In

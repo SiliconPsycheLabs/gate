@@ -8,15 +8,24 @@ dynamic = ["version"]
 description = "A deterministic gate for the actions of AI agents: the rules are a table, one engine reads it, and every action passes or does not pass. With the SDK that puts the hosted gate in front of an agent."
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Silicon Psyche Labs" }]
-dependencies = ["cel-python>=0.5", "sqlglot>=30", "bashlex>=0.18", "packaging>=23"]
+dependencies = [
+  "cel-python>=0.5", "sqlglot>=30", "bashlex>=0.18", "packaging>=23",
+  # cryptography publishes no Intel Mac wheel from 49.0.0: without the cap an Intel Mac builds it from source
+  # (Rust, maturin) and the install fails on an older toolchain. 48.0.1 is the last with a universal2 wheel.
+  "cryptography>=42; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+  "cryptography>=42,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 keywords = ["agents", "llm", "security", "policy", "tool-calling", "mcp"]
 
 [project.urls]
 Homepage = "https://splabs.io/products/gate"
 Documentation = "https://splabs.io/manual/gate"
 Changelog = "https://splabs.io/changelog"
+
+[project.scripts]
+splabs-gate = "splabs_gate.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
@@ -29,6 +38,7 @@ path = "gate_table/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["gate_table", "splabs_gate"]
+exclude = ["**/__pycache__", "splabs_gate/openclaw_plugin/test"]
 
 [tool.hatch.build.targets.sdist]
 include = ["gate_table", "splabs_gate", "examples", "tests", "docs", "README.md", "LICENSE"]

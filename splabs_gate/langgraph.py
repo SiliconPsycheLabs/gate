@@ -16,7 +16,7 @@ and 2.17.0). Needs `langchain-core`, `langgraph` and `langgraph-supervisor` (imp
 supervisor holds). `gated_handoff`: the handoff tool, decided at the table's door `door` (`"delegates": {"agent":
 "agent"}`) before control moves; a refused handoff stays with the supervisor, which reads the reason. `gated_worker`:
 the worker's last answer passes the reply gate before the supervisor sees it (in the declared form, or replaced by the
-refusal), and its free-text fields come back as content read. What a tool named in `reads` returns is content read.
+refusal).
 """
 from __future__ import annotations
 
@@ -24,11 +24,9 @@ import json
 from typing import Any, Iterable, Optional
 
 
-def chain_tools(tools: Iterable, gate, conv, reads: Iterable[str] = (), on_deny: str = "message") -> list:
+def chain_tools(tools: Iterable, gate, conv, on_deny: str = "message") -> list:
     """LangChain tools asked of the gate (`ChainGate`) under `conv`, the agent's record in the chain."""
     from langchain_core.tools import BaseTool, StructuredTool
-
-    reads = set(reads)
 
     def one(tool):
         if not isinstance(tool, BaseTool):
@@ -47,8 +45,6 @@ def chain_tools(tools: Iterable, gate, conv, reads: Iterable[str] = (), on_deny:
                 gate.release(conv, d)
                 raise
             gate.ran(conv, d)
-            if name in reads:
-                conv.read_from(name, out if isinstance(out, str) else json.dumps(out, default=str))
             return out
 
         def run(**kwargs: Any) -> Any:
@@ -95,7 +91,6 @@ def gated_worker(agent, gate, conv, caller, form: Optional[dict] = None):
         if not ok:
             refused = f"the reply of {conv.agent} did not pass the gate: {why}"
             return {"messages": [AIMessage(content=refused, name=conv.agent, id=last.id)]}
-        caller.hand_back(conv, reply, form)
         return {"messages": []}
 
     g = StateGraph(MessagesState)

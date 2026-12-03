@@ -1,0 +1,86 @@
+{
+ "name": "no-push-main",
+ "version": 1,
+ "licence": "free",
+ "description": "The main branch changes through a review: the agent pushes its own branches, never main or master.",
+ "ops": {
+  "claude-code": [
+   {
+    "op": "block_text",
+    "id": "no_push_main",
+    "texts": [
+     "push origin main",
+     "push origin master",
+     "push origin HEAD:main",
+     "push origin HEAD:master",
+     "push -u origin main",
+     "push -u origin master"
+    ],
+    "reason": "the main branch changes through a review: push a branch and open a pull request"
+   },
+   {
+    "op": "permission",
+    "rule": {
+     "id": "deny_push_main",
+     "decision": "deny",
+     "tool": "Bash",
+     "field": "command",
+     "match": "\\bgit\\b[^|;&]*\\bpush\\b[^|;&]*\\b(origin\\s+)?(HEAD:)?(main|master)\\b",
+     "reason": "the main branch changes through a review: push a branch and open a pull request"
+    }
+   }
+  ],
+  "codex": [
+   {
+    "op": "block_text",
+    "id": "no_push_main",
+    "texts": [
+     "push origin main",
+     "push origin master",
+     "push origin HEAD:main",
+     "push origin HEAD:master",
+     "push -u origin main",
+     "push -u origin master"
+    ],
+    "reason": "the main branch changes through a review: push a branch and open a pull request"
+   },
+   {
+    "op": "permission",
+    "rule": {
+     "id": "deny_push_main",
+     "decision": "deny",
+     "tool": "Bash",
+     "field": "command",
+     "match": "\\bgit\\b[^|;&]*\\bpush\\b[^|;&]*\\b(origin\\s+)?(HEAD:)?(main|master)\\b",
+     "reason": "the main branch changes through a review: push a branch and open a pull request"
+    }
+   }
+  ],
+  "openclaw": [
+   {
+    "op": "block_text",
+    "id": "no_push_main",
+    "texts": [
+     "push origin main",
+     "push origin master",
+     "push origin HEAD:main",
+     "push origin HEAD:master",
+     "push -u origin main",
+     "push -u origin master"
+    ],
+    "reason": "the main branch changes through a review: push a branch and open a pull request"
+   },
+   {
+    "op": "permission",
+    "rule": {
+     "id": "deny_push_main",
+     "decision": "deny",
+     "tool": "exec",
+     "field": "command",
+     "match": "\\bgit\\b[^|;&]*\\bpush\\b[^|;&]*\\b(origin\\s+)?(HEAD:)?(main|master)\\b",
+     "reason": "the main branch changes through a review: push a branch and open a pull request"
+    }
+   }
+  ]
+ }
+}

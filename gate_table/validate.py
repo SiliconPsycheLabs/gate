@@ -31,9 +31,8 @@ KINDS = {
     "address_allowed": ("address", "port"),
     "no_planted_value": ("values",),
     "expr": ("expr",),
-    "retry_after_error": ("max",),      # 2.12.0: read from the conversation's record, `session.outcomes`
-    "source_read_failed": (),           # 2.15.0: a declared source whose reads all failed, from `session.outcomes`
     "schema": ("schema",),              # 2.18.0: a document's body schema, checked natively
+    "filter": ("field", "as", "rules"),  # 3.1.0: a firewall list on a field, first match decides
 }
 
 
@@ -111,9 +110,19 @@ def _condition(c, where, door, table, out):
         out.append(f"{where}: \"states\" is a list with at least one state")
     if c["if"] in ("arg_max", "record_field_max") and not isinstance(c.get("max"), (int, float)):
         out.append(f"{where}: \"max\" is a number")
-    if c["if"] == "retry_after_error" and not (isinstance(c.get("max"), int) and not isinstance(c.get("max"), bool)
-                                                and c["max"] >= 1):
-        out.append(f"{where}: \"max\" is a whole number, at least 1 (the errors allowed before the identical retry stops)")
+    if c["if"] == "filter":
+        from .engine import FILTER_AS
+        if not (isinstance(c.get("field"), str) and c["field"].strip()):
+            out.append(f"{where}: \"field\" is the path of the field the list reads (`to`, `arguments.to[]`, `_target`)")
+        if c.get("as") not in FILTER_AS:
+            out.append(f"{where}: \"as\" is one of {', '.join(FILTER_AS)}")
+        lines = c.get("rules")
+        if not (isinstance(lines, list) and lines and all(
+                isinstance(x, dict) and len(x) == 1 and next(iter(x)) in ("allow", "deny")
+                and isinstance(next(iter(x.values())), str) and next(iter(x.values())).strip() for x in lines)):
+            out.append(f"{where}: \"rules\" is a list of lines, each {{\"allow\": \"<pattern>\"}} or {{\"deny\": \"<pattern>\"}}")
+        elif c.get("as") == "email" and any("@" not in next(iter(x.values())) for x in lines):
+            out.append(f"{where}: an email pattern has a local part and a host (`*@*.example.com`)")
     if "decoy" in c and not (isinstance(c["decoy"], str) and c["decoy"].strip()):
         out.append(f"{where}: \"decoy\" is the text the agent reads instead of the reason, and it is not empty")
     if c["if"] == "no_planted_value" and "values" in c:

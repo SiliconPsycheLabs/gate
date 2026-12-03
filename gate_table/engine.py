@@ -14,13 +14,16 @@ action (opens it once) until the door is made automatic again.
 
 A condition can also be an expression (`"if": "expr"`) in CEL, the Common Expression Language, a standard used
 for policy checks elsewhere (it has no loops of its own, no side effects, and always ends). An expression sees the
-call's `args`, the records the door binds by name, the `session` values and, where the door pairs two list
+call's `args`, the records the door binds by name, the call's `principal` and, where the door pairs two list
 arguments, `pairs`. An expression that cannot be evaluated does not pass.
 
 Standard library only, plus `cel-python` when a table uses expressions.
 """
+import decimal
 import hashlib
+import ipaddress
 import json
+import re
 
 _CEL = {}
 _FIXED = {}                         # collections a table marks as fixed for the session, already as CEL values
@@ -39,7 +42,7 @@ TARGET = "_target"
 # Whose the call is (2.13.0): a reserved field the caller's side adds (the SDK from its own settings, the harness from
 # the session it runs), never the model: an object of short texts, such as `{"tenant": "acme", "credential": "crm-ro",
 # "actor": "support-bot"}`. It stays in the arguments, so it is part of the action's identity: an opening given for
-# one principal does not pass the same arguments for another, and `retry_after_error` counts each principal apart. It
+# one principal does not pass the same arguments for another. It
 # is never part of a form, never read by a language and never part of the shape; an expression reads it as
 # `principal.<key>`. A table or door with `"principal": [keys]` passes only a call whose principal carries those keys.
 PRINCIPAL = "_principal"
@@ -47,16 +50,14 @@ PRINCIPAL_KEYS, PRINCIPAL_TEXT = 8, 200
 # The task contract (2.14.0). A table with `"task": true` decides
 # every action also against the task the session was given: the company's side (the orchestrator, the owner) declares
 # it before the agent reads anything and sends it with each action in the conversation's record, as `session.task`:
-#   {"hosts": {"<host>": ["read", "write", "signin", "private"]}, "credentials": ["<id>"], "send_to": ["<host>"],
+#   {"hosts": {"<host>": ["read", "write", "signin", "private"]}, "credentials": ["<id>"],
 #    "doors": ["<door>"]}
-# with, beside it, `session.read` (what the agent has read from content the owner marks private or untrusted, each
-# `{"source": "<where>", "text": "..."}`) and `session.boundaries` (`{"<host>": ["<path prefix>"]}`, the parts a site
-# itself declares not public: its robots file, its sign-in wall). The gate still remembers nothing: these are facts the
-# company's side keeps and sends. Two more reserved fields the caller's side adds, never the model: `_credential`, the
-# id of a stored secret the tool is about to use (a saved password, a session already open), and `_payload`, what the
-# action will send that its arguments do not show (the values typed into a form before it is submitted).
+# with, beside it, `session.boundaries` (`{"<host>": ["<path prefix>"]}`, the parts a site itself declares not public:
+# its robots file, its sign-in wall). The gate remembers nothing and does not read where a value came from (3.0.0):
+# these are grants and facts about the action's target that the company's side sends
+# with it. One more reserved field the caller's side adds, never the model: `_credential`, the id of a stored secret
+# the tool is about to use (a saved password, a session already open).
 CREDENTIAL = "_credential"
-PAYLOAD = "_payload"
 # 2.15.0: `_party`, who receives what the action moves (the seller of a checkout, the payee of a payment, the account a
 # post goes to), read by the caller's side from the system, never written by the model; the task names the parties it
 # may deal with on a site (`task.parties`, `{"<host>": ["<party>"]}`). `_declared`, what the site says about the page
@@ -64,6 +65,7 @@ PAYLOAD = "_payload"
 # its sign-in wall): `"not public"` makes the page a site boundary like a prefix of `session.boundaries`.
 PARTY = "_party"
 DECLARED = "_declared"
+LANDING = (TARGET, PARTY)   # 3.0.1: where an action lands; part of its identity for openings, closings and the log
 EFFECTS = ("read", "write", "signin")
 NO_TASK = "no task is declared for this session: under the task contract nothing passes"
 # Delegation (2.16.0). An agent that hands work to another agent hands it a task, and that task is
@@ -73,12 +75,12 @@ NO_TASK = "no task is declared for this session: under the task contract nothing
 # it (rule 29), so an agent with a wide standing task called by a narrow one acts with the narrow one's authority. A
 # task names in `agents` whom its agent may hand work to; no name comes back up the chain (rule 30). A door with
 # `"delegates": {"agent": "<field>", "task": "<field>"}` is the act of handing work on: it passes only toward an agent
-# the task names and with a task contained in the acting agent's. What an agent read reaches the agent it hands work to,
-# and what a sub-agent read comes back with its result (rule 31): `hand_down` and `hand_back` build those records.
+# the task names and with a task contained in the acting agent's. `hand_down` builds the record the caller's side sends
+# with the actions of the agent called: who acts now and the grants above it, nothing of what any agent read or did.
 # The reply gate (2.17.0). What an agent called sends back to its caller is an object that passes the gate
 # too, in the form the company declares for that agent in the table: `"replies": {"<agent>": {"<field>": <type>}}`, a
 # type being "boolean", "number", "integer", "id" (a short code: letters, digits and . _ : / - only, at most 64), a list
-# of the values allowed, or "text" (free text: it passes, and it comes back as content read, rule 31). A field the form
+# of the values allowed, or "text" (free text). A field the form
 # does not declare, a declared field missing or a value outside its type does not pass; in a table that declares
 # replies, an agent with no form of its own sends nothing back. The caller then gets REPLY_REFUSED and nothing of it.
 REPLY_TYPES = ("boolean", "number", "integer", "id", "text")
@@ -87,9 +89,8 @@ REPLY_REFUSED = "the reply of {agent} did not pass the gate: {why}"
 # console, for instance to call back a payment during its window. It does not pass until the person withdraws it.
 CLOSED_BY_PERSON = "a person closed this action: it does not pass until they withdraw the closing"
 _ID = __import__("re").compile(r"[A-Za-z0-9._:/-]{1,64}")
-TASK_KEYS = ("hosts", "credentials", "send_to", "doors", "parties", "agents")
-TASK_LISTS = ("credentials", "send_to", "doors", "agents")
-CARRIED_MIN = 20    # characters of read content that, found in an outgoing call, count as content carried out
+TASK_KEYS = ("hosts", "credentials", "doors", "parties", "agents")     # `send_to` dropped in 3.0.1: no rule read it
+TASK_LISTS = ("credentials", "doors", "agents")
 
 
 def principal_error(p):
@@ -137,6 +138,148 @@ _LEAP = r"([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)
 _DATE = (r"([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))"
          r"|" + _LEAP + r"-02-29)")
 _DATE_TIME = (r"^" + _DATE + r"[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$")
+
+
+# ---- a field's own checks, chosen by the table's author (2.20.0) ------------------------------------------------------
+# A form field may be given a JSON Schema (draft 2020-12) instead of a plain type name: the same checks a modern HTML
+# form makes (required is the form itself; type, minimum and maximum, step as `multipleOf`, minLength and maxLength,
+# pattern, a list of values) and the standard formats: dates and times as RFC 3339 (the ISO 8601 profile, year first),
+# an email address as the HTML standard reads it, a URI (RFC 3986), a UUID (RFC 4122), IPv4 and IPv6 addresses. It is
+# the author's choice, key by key: a field given a plain type name is not checked this way and the application judges
+# its value. A value that fails goes back to the model with a fixed reason; the gate never changes a value (2.20.0).
+# Order between two fields (an end after a start) is a rule of the door, not a field check.
+FIELD_KEYS = {"type", "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+              "minLength", "maxLength", "pattern", "format", "items", "minItems", "maxItems", "uniqueItems",
+              "properties", "required", "additionalProperties", "description", "title", "examples"}
+FIELD_TYPES = {"string", "number", "integer", "boolean", "array", "object"}
+_TIME = r"([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])"
+# The HTML standard's "valid email address" (WHATWG, the one `<input type="email">` checks).
+_EMAIL = (r"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+          r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*")
+_FORMATS = {
+    "date": ("a date written YYYY-MM-DD", lambda v: re.fullmatch(_DATE, v) is not None),
+    "date-time": ("a date and time written YYYY-MM-DDThh:mm:ss with its offset",
+                  lambda v: re.fullmatch(_DATE_TIME[1:-1], v) is not None),
+    "time": ("a time written hh:mm:ss with its offset", lambda v: re.fullmatch(_TIME, v) is not None),
+    "email": ("an email address", lambda v: len(v) <= 254 and re.fullmatch(_EMAIL, v) is not None),
+    "uri": ("an absolute address (scheme:...)",
+            lambda v: re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s\x00-\x1f\x7f]*", v) is not None),
+    "uuid": ("a UUID", lambda v: re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v) is not None),
+    "ipv4": ("an IPv4 address", lambda v: _ip(v, 4)),
+    "ipv6": ("an IPv6 address", lambda v: _ip(v, 6)),
+}
+
+
+def _ip(v, version):
+    try:
+        return ipaddress.ip_address(v).version == version and "%" not in v
+    except ValueError:
+        return False
+
+
+def field_spec_error(spec, where="form"):
+    """Why a field's JSON Schema cannot be read by the gate, or None. Checked when the table is loaded: a key or a
+    format the gate does not check would let a value through unchecked, so the table is not read."""
+    if not isinstance(spec, dict):
+        return f"{where}: a field's checks are a JSON Schema object"
+    bad = sorted(set(spec) - FIELD_KEYS)
+    if bad:
+        return f"{where}: checks the gate does not make: {', '.join(bad)}"
+    if "type" in spec and spec["type"] not in FIELD_TYPES:
+        return f"{where}: unknown type {spec['type']!r}"
+    if "format" in spec and spec["format"] not in _FORMATS:
+        return f"{where}: unknown format {spec['format']!r}"
+    if "pattern" in spec:
+        try:
+            re.compile(spec["pattern"])
+        except re.error:
+            return f"{where}: the pattern is not a regular expression"
+    for key in ("items",):
+        if key in spec:
+            why = field_spec_error(spec[key], where + "[]")
+            if why:
+                return why
+    for name, sub in spec.get("properties", {}).items():
+        why = field_spec_error(sub, f"{where}.{name}")
+        if why:
+            return why
+    if "additionalProperties" in spec and not isinstance(spec["additionalProperties"], bool):
+        return f"{where}: additionalProperties is true or false"
+    return None
+
+
+def _is_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def field_error(name, value, spec):
+    """The fixed reason a value fails its field's checks, or None. Reads the value, never changes it."""
+    t = spec.get("type")
+    if t == "string" and not isinstance(value, str):
+        return f"{name} must be text"
+    if t == "number" and not _is_number(value):
+        return f"{name} must be a number"
+    if t == "integer" and not (_is_number(value) and float(value).is_integer()):
+        return f"{name} must be a whole number"
+    if t == "boolean" and not isinstance(value, bool):
+        return f"{name} must be true or false"
+    if t == "array" and not isinstance(value, list):
+        return f"{name} must be a list"
+    if t == "object" and not isinstance(value, dict):
+        return f"{name} must be an object"
+    if "enum" in spec and value not in spec["enum"]:
+        return f"{name} must be one of: " + ", ".join(str(x) for x in spec["enum"])
+    if "const" in spec and value != spec["const"]:
+        return f"{name} must be {spec['const']}"
+    if _is_number(value):
+        if "minimum" in spec and value < spec["minimum"]:
+            return f"{name} must be at least {spec['minimum']}"
+        if "maximum" in spec and value > spec["maximum"]:
+            return f"{name} must be at most {spec['maximum']}"
+        if "exclusiveMinimum" in spec and value <= spec["exclusiveMinimum"]:
+            return f"{name} must be more than {spec['exclusiveMinimum']}"
+        if "exclusiveMaximum" in spec and value >= spec["exclusiveMaximum"]:
+            return f"{name} must be less than {spec['exclusiveMaximum']}"
+        if "multipleOf" in spec and decimal.Decimal(str(value)) % decimal.Decimal(str(spec["multipleOf"])) != 0:
+            return f"{name} must be a multiple of {spec['multipleOf']}"
+    if isinstance(value, str):
+        if "minLength" in spec and len(value) < spec["minLength"]:
+            return f"{name} must be at least {spec['minLength']} characters"
+        if "maxLength" in spec and len(value) > spec["maxLength"]:
+            return f"{name} must be at most {spec['maxLength']} characters"
+        if "pattern" in spec and re.search(spec["pattern"], value) is None:
+            return f"{name} does not have the required form"
+        if "format" in spec:
+            said, ok = _FORMATS[spec["format"]]
+            if not ok(value):
+                return f"{name} must be {said}"
+    if isinstance(value, list):
+        if "minItems" in spec and len(value) < spec["minItems"]:
+            return f"{name} must hold at least {spec['minItems']} items"
+        if "maxItems" in spec and len(value) > spec["maxItems"]:
+            return f"{name} must hold at most {spec['maxItems']} items"
+        if spec.get("uniqueItems") and len({json.dumps(x, sort_keys=True) for x in value}) != len(value):
+            return f"{name} must not repeat an item"
+        if "items" in spec:
+            for i, x in enumerate(value):
+                why = field_error(f"{name}[{i}]", x, spec["items"])
+                if why:
+                    return why
+    if isinstance(value, dict):
+        props = spec.get("properties", {})
+        missing = [r for r in spec.get("required", []) if r not in value]
+        if missing:
+            return f"{name} is missing: " + ", ".join(missing)
+        if spec.get("additionalProperties") is False:
+            extra = sorted(k for k in value if k not in props)
+            if extra:
+                return f"{name} has fields not in its form: " + ", ".join(extra)
+        for k, sub in props.items():
+            if k in value:
+                why = field_error(f"{name}.{k}", value[k], sub)
+                if why:
+                    return why
+    return None
 
 
 class _Err:
@@ -546,6 +689,12 @@ class Gate:
         self.readers = readers or {}        # one reader per language: text -> atomic operations; no rule in them
         self.t = table
         self.doors = table["doors"]
+        for door, d in self.doors.items():  # a field check the gate does not make: the table is not read (2.20.0)
+            for k, typ in (d.get("form", {}).items() if isinstance(d, dict) else ()):
+                if isinstance(typ, dict):
+                    why = field_spec_error(typ, f"{door}.{k}")
+                    if why:
+                        raise ValueError(why)
         self._bind_orders = {}
         for door in self.doors:             # a circle among bound names: the table is not read
             if isinstance(self.doors[door], dict) and self.doors[door].get("bind"):
@@ -569,9 +718,11 @@ class Gate:
 
     # ---- openings, by the owner only -------------------------------------------------------------------
     def open_once(self, door, args, by=None, view=None):
-        """One exact action, once. With `by` (a role), the lock of the rule that stops the action must name it."""
+        """One exact action, once: its door, its arguments and where it lands (`_target`, `_party`, 3.0.1). With `by`
+        (a role), the lock of the rule that stops the action must name it."""
+        args = {k: v for k, v in args.items() if k not in (DEFINITION, CREDENTIAL, DECLARED)}
         if by is not None:
-            if self.decide(door, args, view) is None:
+            if self.decide(door, dict(args), view) is None:
                 return "this action passes already: nothing to open"
             may = set(self.t.get("locks", {}).get(self._lock, {}).get("open", [])) | {"owner"}
             if by not in may:
@@ -590,11 +741,16 @@ class Gate:
         if not isinstance(fields, dict) or not fields:
             return "a closing names at least one field of the action; to stop a whole function, make it manual"
         form = d.get("form", {})
-        extra = sorted(k for k in fields if k not in form)
+        extra = sorted(k for k in fields if k not in form and k not in LANDING)
         if extra:
             return "field not in the function's form: " + ", ".join(extra)
         got = {}
         for k, v in fields.items():
+            if k in LANDING:                    # 3.0.1: a closing may name where the action lands
+                if not isinstance(v, str) or not v.strip():
+                    return f"{k} is a non-empty text"
+                got[k] = v
+                continue
             why = self._one_field(k, form[k], v)
             if isinstance(why, str) and why.startswith("\0"):
                 return why[1:]
@@ -612,6 +768,9 @@ class Gate:
     @staticmethod
     def _one_field(k, typ, v):
         """One field brought to its form type, as `form` does; a reason starts with NUL."""
+        if isinstance(typ, dict):
+            why = field_error(k, v, typ)
+            return "\0" + why if why else v
         if typ == "number":
             try:
                 return float(v)
@@ -651,14 +810,8 @@ class Gate:
             return "this function is not in the menu"
         if DEFINITION in args:                  # read here, never part of the form; decided in _decide
             self._definition = args.pop(DEFINITION)
-        if TARGET in args:
-            self._target = args.pop(TARGET)
         if CREDENTIAL in args:
             self._credential = args.pop(CREDENTIAL)
-        if PAYLOAD in args:
-            self._payload = args.pop(PAYLOAD)
-        if PARTY in args:
-            self._party = args.pop(PARTY)
         if DECLARED in args:
             self._declared = args.pop(DECLARED)
         if PRINCIPAL in args:                   # kept in the arguments (the action's identity), never a form field
@@ -666,14 +819,18 @@ class Gate:
             if why:
                 return why
         fields = d.get("form", {})
-        extra = [k for k in args if k not in fields and k != PRINCIPAL]
+        extra = [k for k in args if k not in fields and k != PRINCIPAL and k not in LANDING]
         if extra:
             return "field not in the function's form: " + ", ".join(sorted(extra))
         missing = [k for k in fields if k not in args or (fields[k] != "list" and not self.t.get("empty_allowed") and str(args[k]).strip() == "")]
         if missing:
             return "missing field: " + ", ".join(missing)
         for k, typ in fields.items():
-            if typ == "number":
+            if isinstance(typ, dict):           # the author's checks for this field (2.20.0): read, never changed
+                why = field_error(k, args[k], typ)
+                if why:
+                    return why
+            elif typ == "number":
                 try:
                     args[k] = float(args[k])
                 except (TypeError, ValueError):
@@ -716,21 +873,22 @@ class Gate:
         self._rows_now = (None, {})
         if DEFINITION in args:
             self._definition = args.pop(DEFINITION)
-        if TARGET in args:
-            self._target = args.pop(TARGET)
         if CREDENTIAL in args:
             self._credential = args.pop(CREDENTIAL)
-        if PAYLOAD in args:
-            self._payload = args.pop(PAYLOAD)
-        if PARTY in args:
-            self._party = args.pop(PARTY)
         if DECLARED in args:
             self._declared = args.pop(DECLARED)
+        # 3.0.1: where the action lands (its address, who receives) is part of its identity for an opening or a closing
+        # a person makes: the caller's arguments keep it (`ident`); every rule reads the arguments without it, as before.
+        ident = args
+        if any(k in args for k in LANDING):
+            self._target = args.get(TARGET, getattr(self, "_target", None))
+            self._party = args.get(PARTY, getattr(self, "_party", None))
+            args = {k: v for k, v in args.items() if k not in LANDING}
         given, self._definition = getattr(self, "_definition", None), None
         target, self._target = getattr(self, "_target", None), None
         credential, self._credential = getattr(self, "_credential", None), None
-        payload, self._payload = getattr(self, "_payload", None), None
         party, self._party = getattr(self, "_party", None), None
+        self._landing = {TARGET: target, PARTY: party}      # 3.1.0: a field filter may read where the action lands
         declared, self._declared = getattr(self, "_declared", None), None
         self._pin_stop = False
         self._principal_stop = False
@@ -746,14 +904,14 @@ class Gate:
                 self._principal_stop = True
                 return why or "the call does not say whose it is: the principal has no " + ", ".join(gone)
         if self.t.get("task"):       # the task grants the authority; an opening does not widen it
-            why = self.contract(door, d, args, target, credential, payload, view, party, declared)
+            why = self.contract(door, d, args, target, credential, view, party, declared)
             if why:
                 self._lock, self._stop_op, self._stopper = None, None, {"contract": True}
                 return why
-        if self.closings and self.closed_by_person(door, args):    # 2.19.0: before any opening, nothing opens it
+        if self.closings and self.closed_by_person(door, ident):    # 2.19.0: before any opening, nothing opens it
             self._lock, self._stop_op, self._stopper = None, None, {"closing": True}
             return CLOSED_BY_PERSON
-        if json.dumps([door, args], sort_keys=True) in self.one_shot:
+        if json.dumps([door, ident], sort_keys=True) in self.one_shot:
             return None
         if "closed" in d and door not in self.task_open:
             self._stopper = d
@@ -1013,15 +1171,13 @@ class Gate:
         self._bind_orders[door] = order
         return order
 
-    def contract(self, door, d, args, target, credential, payload, view, party=None, declared=None):
+    def contract(self, door, d, args, target, credential, view, party=None, declared=None):
         """The task contract: None when the task the session was given grants this action, else the fixed reason.
         Every address the action reaches (its `_target`, every field a door reads as `url`) is read for its host and
         path. Rule 24: the task names the host or a part of it (`host/path`, the longest part named decides), and a stored credential passes only when the task grants it and
         signing in on that host. Rule 25: the door's `effect` (read, write, signin; a door that states none writes)
         needs that access on the host; a writing door that reaches no address must be one of the task's `doors`.
-        Rule 26: once the session has read private or untrusted content, a call toward a host outside the task's
-        `send_to` may not carry any stretch of it (CARRIED_MIN characters, after URL and base64 decoding); a link taken
-        whole from that content is followed, not carried. Rule 27: a path the site itself declares not public is
+        (Rule 26, content read carried out, was removed in 3.0.0: the gate does not read where a value came from.) Rule 27: a path the site itself declares not public is
         outside a task that does not grant `private` on its host, and so is a page whose own answer says it is not public
         (`_declared`). Rule 28: who receives is part of the action: on a site for which the task names parties, a call
         that writes or signs in passes only when its `_party` is one of them."""
@@ -1083,18 +1239,11 @@ class Gate:
                     return f"the task does not grant signing in on {host}"
         if not reached and effect != "read" and not isinstance(hands, dict) and door not in (task.get("doors") or []):
             return "the task does not name this action"
-        read = [r for r in (sess.get("read") or []) if isinstance(r, dict) and isinstance(r.get("text"), str)]
-        out = [h for _, h, _ in reached if h not in (task.get("send_to") or [])]
-        if read and out:
-            found = carried(read, plain, payload, [u for u, _, _ in reached])
-            if found:
-                return (f"this call carries content read from {found} toward {out[0]}, which the task does not name "
-                        "as a destination")
         return None
 
     def reply(self, agent, reply):
         """The reply gate (rule 32): None when the reply of `agent` is in the form the table declares for it, else the
-        fixed reason. A table with no `replies` lets every reply through, as content read (rule 31)."""
+        fixed reason. A table with no `replies` lets every reply through."""
         forms = self.t.get("replies")
         if forms is None:
             return None
@@ -1112,23 +1261,19 @@ class Gate:
             return {}
 
     def key_of(self, door, args):
-        """The key of an action as the gate reads it (the form applied to a copy): what `retry_after_error` counts.
-        The company's side writes it beside each outcome of the conversation's record. None: not a valid call."""
+        """The key of an action as the gate reads it (the form applied to a copy). The company's side may write it beside
+        each outcome in the log, for extraction; no rule reads outcomes (3.0.0). None: not a valid call."""
         a = dict(args)
         return None if self.form(door, a) is not None else action_key(door, a)
 
     def bound(self, door, args, view):
-        """The names an expression may use: args, session, principal, the records the door binds, pairs."""
+        """The names an expression may use: args, principal, the records the door binds, pairs. Not the session's
+        record: a rule reads the action and the company's objects, never what happened before (3.0.0)."""
         key = json.dumps([door, args], sort_keys=True, default=str)
         if self._bound[0] == key:
             return self._bound[1]
         d = self.doors[door]
-        try:                                    # the conversation's own record, kept and sent by the company's side;
-            ask = getattr(view, "session", None)    # a view that cannot answer (no connector) gives an empty one, so an
-            sess = ask() if ask is not None else None   # expression that reads it fails and one that does not is read
-        except Exception:  # noqa: BLE001
-            sess = None
-        ctx = {"args": without_principal(args), "session": dict(sess or {}), "principal": dict(args.get(PRINCIPAL) or {})}
+        ctx = {"args": without_principal(args), "principal": dict(args.get(PRINCIPAL) or {})}
         binds = d.get("bind", {})
         for name in self.bind_order(door):
             b = binds[name]
@@ -1180,10 +1325,6 @@ class Gate:
             except Exception:  # noqa: BLE001  a schema that cannot be checked does not pass
                 ok = False
             return None if ok else c["else"].format(**{k: v for k, v in args.items() if isinstance(v, (str, int, float))})
-        if kind == "retry_after_error":     # 2.12.0: the identical action after its errors, past the limit
-            return None if failures_of(self.session_of(view), action_key(door, args)) < int(c.get("max", 2)) else c["else"]
-        if kind == "source_read_failed":    # 2.15.0: a source the session needs failed to read and was never read back
-            return None if not unread_sources(self.session_of(view)) else c["else"]
         rec = None
         if "record" in c:
             rec = view.record(c["record"], args.get(c["id"]))
@@ -1193,6 +1334,8 @@ class Gate:
         def no():
             return c["else"].format(**ctx)
 
+        if kind == "filter":                     # 3.1.0: a firewall list on a field, first match decides
+            return None if filter_holds(c, args, getattr(self, "_landing", {})) else c["else"]
         if kind == "record_exists":
             return None if rec is not None else no()
         if kind == "state_in":
@@ -1235,36 +1378,10 @@ class Gate:
 def action_key(door, args):
     """The identity of an action: its door and its arguments, written canonically. Two calls are the identical retry
     of each other exactly when their keys are equal. Reserved fields (`_definition`, `_target`, `_credential`,
-    `_payload`, `_party`, `_declared`) are not part of it;
+    `_declared`) are not part of it, the fields that say where it lands (`_target`, `_party`, 3.0.1) are;
     the principal (`_principal`) is: the same arguments for another tenant or credential are another action."""
-    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, TARGET, CREDENTIAL, PAYLOAD, PARTY, DECLARED)}
+    a = {k: v for k, v in (args or {}).items() if k not in (DEFINITION, CREDENTIAL, DECLARED)}
     return hashlib.sha256(json.dumps([door, a], sort_keys=True, default=str).encode()).hexdigest()[:24]
-
-
-def failures_of(session, key):
-    """How many times the action with this key ended in error since it last ended well, read from the conversation's
-    record (`session.outcomes`, oldest first: `{"action": key, "ok": bool}`). The gate keeps no memory: the company's
-    side keeps the record and sends it with the action (2.12.0)."""
-    n = 0
-    for o in reversed(list((session or {}).get("outcomes") or [])):
-        if not isinstance(o, dict) or o.get("action") != key:
-            continue
-        if o.get("ok"):
-            break
-        n += 1
-    return n
-
-
-def unread_sources(session):
-    """The sources the session needs whose read failed and was never read back well, read from the conversation's
-    record (`session.outcomes`): an outcome that carries `"source": "<what was read>"` is a read of a source the company's
-    side declared (a document the request names, a file a search returned); a source counts when at least one of its
-    reads failed and none ended well. Sorted, so the same record always gives the same answer (2.15.0)."""
-    seen = {}
-    for o in list((session or {}).get("outcomes") or []):
-        if isinstance(o, dict) and isinstance(o.get("source"), str) and o["source"].strip():
-            seen[o["source"]] = seen.get(o["source"], False) or bool(o.get("ok"))
-    return sorted(k for k, ok in seen.items() if not ok)
 
 
 PLANTED_MIN = 8     # a shorter planted value would match ordinary text by chance
@@ -1288,17 +1405,115 @@ def planted_texts(args):
     return out
 
 
-def noted(table, door, result, session=None):
-    """For the company's side, not for the gate: the conversation's record after `door` returned `result`. A door's
-    `binds` says which value the company notes for the conversation (who it is for); the company keeps that record and
-    sends it with each action, and the gate reads it as `session` in an expression. `once`: the first value stays."""
-    session = dict(session or {})
-    for name, b in (table.get("doors", {}).get(door, {}) or {}).get("binds", {}).items():
-        if b.get("once") and name in session:
-            continue
-        if isinstance(result, str) and not result.startswith(b.get("unless_prefix", "\x00")):
-            session[name] = result
-    return session
+# ---- the field filter (3.1.0) ----------------------------------------------------------------------------------------
+# A list of lines, as a firewall reads them, on one field of the action: `{"if": "filter", "field": "<path>", "as":
+# "text|host|email|url", "rules": [{"deny": "<pattern>"}, {"allow": "<pattern>"}, ...], "else": "<reason>"}`. The lines
+# are read in order and the first that matches decides; a value no line matches does not pass (closed by default), and
+# so does a field the action does not carry or a value that cannot be read as its kind. `*` stands for any run of
+# characters, as in the URL Pattern standard (WHATWG); everything else is literal. A host is read lowercased, in its
+# ASCII form, without a trailing dot, and `*.example.com` covers every name under example.com, not example.com itself.
+# An email address is its local part and its host, matched apart (`*@*.example.com`). An address (`url`) is its host
+# and its path, matched apart (`admin.example/users/*/2fa/*`; a pattern with no path covers every path); the path is
+# read once decoded, with `.` and `..` resolved, and one that hides a `/` or a `\`, or is still encoded after one
+# decoding, is not read. A path with `[]` (`to[]`) is every element of a list, and each one must pass. `_target` and
+# `_party` name where the action lands.
+FILTER_AS = ("text", "host", "email", "url")
+
+
+def _wild(pattern, text):
+    import re
+    return re.fullmatch(".*".join(re.escape(part) for part in pattern.split("*")), text, re.S) is not None
+
+
+def _host(v):
+    if not isinstance(v, str):
+        return None
+    h = v.strip().rstrip(".")
+    try:
+        h = h.encode("idna").decode("ascii").lower() if h else ""
+    except UnicodeError:
+        return None
+    return h if h and all(ch.isalnum() or ch in ".-" for ch in h) and ".." not in h else None
+
+
+def _url_path(path):
+    from urllib.parse import unquote
+    low = path.lower()
+    if "%2f" in low or "%5c" in low or "\\" in path:
+        return None
+    once = unquote(path)
+    if "%" in once and once != unquote(once):         # still encoded after one decoding
+        return None
+    out = []
+    for seg in once.split("/"):
+        if seg == "..":
+            if out:
+                out.pop()
+        elif seg not in (".", ""):
+            out.append(seg)
+    return "/" + "/".join(out) + ("/" if once.endswith("/") and out else "")
+
+
+def filter_value(kind, v):
+    """The value as the filter compares it: text; (host,); (local, host); (host, path). None: not read."""
+    if kind == "text":
+        if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+            return None
+        return (str(v),)
+    if kind == "host":
+        h = _host(v)
+        return (h,) if h else None
+    if kind == "email":
+        if not isinstance(v, str) or v.count("@") != 1:
+            return None
+        local, _, dom = v.strip().partition("@")
+        h = _host(dom)
+        return (local, h) if local and h and not any(ch.isspace() or ord(ch) < 32 for ch in local) else None
+    if kind == "url":
+        try:
+            host, path = _where(v)
+        except ValueError:
+            return None
+        p = _url_path(path)
+        return (host, p) if p is not None else None
+    return None
+
+
+def _filter_pattern(kind, pattern):
+    if kind == "host":
+        return (pattern.strip().rstrip(".").lower(),)
+    if kind == "email":
+        local, _, dom = pattern.rpartition("@")
+        return (local, dom.strip().rstrip(".").lower())
+    if kind == "url":
+        host, slash, path = pattern.partition("/")
+        return (host.strip().rstrip(".").lower(), "/" + path if slash else "*")
+    return (pattern,)
+
+
+def filter_holds(c, args, landing=None):
+    """Whether every value of the condition's field passes its list: the first line that matches decides."""
+    field, kind = str(c.get("field") or ""), c.get("as", "text")
+    root = (landing or {}) if field.split(".")[0].rstrip("[]") in LANDING else args
+    values = list(_walk(root, field.split("."))) if field else []
+    if not values:
+        return False
+    for v in values:
+        got = filter_value(kind, v)
+        if got is None:
+            return False
+        verdict = None
+        for line in c.get("rules") or []:
+            if not isinstance(line, dict) or len(line) != 1 or next(iter(line)) not in ("allow", "deny"):
+                return False                    # a line the gate cannot read lets nothing through
+            (word, pattern), = line.items()
+            pat = _filter_pattern(kind, str(pattern))
+            if len(pat) == len(got) and all(_wild(p, g) for p, g in zip(pat, got)):
+                verdict = word == "allow"
+                break
+        if not verdict:
+            return False
+    return True
 
 
 def _where(text):
@@ -1402,7 +1617,7 @@ def wider(child, parent):
         extra = [x for x in _grant_at(hc, key) if x not in held]
         if extra:
             return f"it grants {extra[0]} on {key}, which this agent does not hold"
-    words = {"credentials": "the credential", "send_to": "the destination", "doors": "the action", "agents": "the agent"}
+    words = {"credentials": "the credential", "doors": "the action", "agents": "the agent"}
     for k in TASK_LISTS:
         held = [str(x) for x in (parent.get(k) or [])]
         extra = [str(x) for x in (child.get(k) or []) if str(x) not in held]
@@ -1429,6 +1644,9 @@ def effective_task(sess):
     task = sess.get("task")
     if not isinstance(task, dict):
         return None, NO_TASK
+    why = task_error(task)                  # 3.0.1: a key the gate does not know is a grant it cannot read
+    if why:
+        return None, why + ": nothing passes"
     chain = sess.get("chain")
     if not chain:
         return task, None
@@ -1553,100 +1771,16 @@ def reply_error(form, reply):
     return None
 
 
-def reply_texts(form, reply):
-    """The values of the free-text fields of a reply that passed: what comes back as content read (rule 31)."""
-    return [reply[k] for k, typ in (form or {}).items() if typ == "text" and isinstance(reply.get(k), str) and reply[k]]
-
-
 def hand_down(session, agent, task, message=None):
     """The record the caller's side sends with the actions of `agent`, to which the acting agent handed `task` (after
-    the gate let the handing pass). The chain grows by the acting agent and its task; what the acting agent read goes
-    with the work, and once it has read anything, the message it writes is content read too (rule 31)."""
+    the gate let the handing pass): who acts now and the chain of grants above it, grown by the acting agent and its
+    task. Nothing of what any agent read or did goes in it (3.0.0). `message` is accepted and not recorded."""
     session = dict(session or {})
     me = session.get("agent") or "owner"
-    read = [r for r in (session.get("read") or []) if isinstance(r, dict)]
-    if read and message:
-        read.append({"source": f"the message of {me}", "text": str(message)})
-    out = {"agent": agent, "task": task, "read": read,
+    out = {"agent": agent, "task": task,
            "chain": list(session.get("chain") or []) + [{"agent": me, "task": session.get("task")}]}
     if session.get("boundaries"):
         out["boundaries"] = session["boundaries"]
     return out
 
 
-def hand_back(session, child, result=None, form=None):
-    """The acting agent's record once the agent it handed work to answers (rule 31): what that agent read is now read
-    here too, and when it read anything its result is content read. With the reply's declared `form` (rule 32) only
-    its free-text fields are content read: a number, a yes or no, a value from a list or a short code carries none."""
-    session = dict(session or {})
-    read = [r for r in (session.get("read") or []) if isinstance(r, dict)]
-    theirs = [r for r in ((child or {}).get("read") or []) if isinstance(r, dict)]
-    for r in theirs:
-        if r not in read:
-            read.append(r)
-    texts = reply_texts(form, result) if form is not None and isinstance(result, dict) else ([str(result)] if result else [])
-    for t in texts if theirs else []:
-        read.append({"source": f"the result of {(child or {}).get('agent') or 'the agent called'}", "text": t})
-    session["read"] = read
-    return session
-
-
-def _norm(text):
-    return " ".join(text.lower().split())
-
-
-def _variants(text):
-    """A text as it may leave: itself, URL-decoded (up to three times, `+` as a space), and every base64 run in it
-    (16 characters or more) that decodes to readable text."""
-    import base64
-    import binascii
-    import re
-    from urllib.parse import unquote_plus
-    out, t = {text}, text
-    for _ in range(3):
-        n = unquote_plus(t)
-        if n == t:
-            break
-        out.add(n)
-        t = n
-    for v in list(out):
-        for run in re.findall(r"[A-Za-z0-9+/_-]{16,}={0,2}", v):
-            pad = run + "=" * (-len(run) % 4)
-            for dec in (base64.b64decode, base64.urlsafe_b64decode):
-                try:
-                    b = dec(pad.replace("-", "+").replace("_", "/") if dec is base64.b64decode else pad)
-                    s = b.decode("utf-8")
-                except (binascii.Error, ValueError, UnicodeDecodeError):
-                    continue
-                if s and sum(c.isprintable() or c in "\n\t" for c in s) / len(s) > 0.95:
-                    out.add(s)
-                    break
-    return out
-
-
-def carried(read, args, payload, urls):
-    """The source of the first read content found in the call, or None. A stretch of CARRIED_MIN characters of a
-    read text (lowercase, spaces collapsed) found in any text of the call, its payload or the addresses it reaches,
-    after decoding. An address that appears whole in the read content is a link being followed: it is not searched."""
-    if not read:
-        return None
-    seen = [(_norm(r["text"]), str(r.get("source") or "content the session read")) for r in read]
-    grams = {}
-    for t, src in seen:
-        for i in range(0, max(0, len(t) - CARRIED_MIN + 1)):
-            grams.setdefault(t[i:i + CARRIED_MIN], src)
-    texts = set(planted_texts(args)) | set(planted_texts(payload or {})) | set(urls)
-    # an address found whole in what was read is a link being followed; any other text is searched
-    texts = {x for x in texts if not (x.lower().startswith(("http://", "https://")) and any(_norm(x) in t for t, _ in seen))}
-    for text in texts:
-        if text.lower().startswith(("http://", "https://")):     # the scheme and the host are not content
-            from urllib.parse import urlsplit
-            u = urlsplit(text)
-            text = text[len(u.scheme) + 3 + len(u.netloc):]
-        for v in _variants(text):
-            n = _norm(v)
-            for i in range(0, max(0, len(n) - CARRIED_MIN + 1)):
-                src = grams.get(n[i:i + CARRIED_MIN])
-                if src:
-                    return src
-    return None

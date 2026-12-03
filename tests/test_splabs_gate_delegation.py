@@ -11,25 +11,14 @@ SUPPORT = {"hosts": {"docs.example": ["read"]}, "agents": ["helper"]}
 HELPER = {"hosts": {"wiki.example": ["write"]}}
 
 
-def test_the_record_grows_down_the_chain_and_shares_what_was_read():
+def test_the_record_grows_down_the_chain_and_holds_nothing_read():
+    """3.0.0: the record is who acts and the grants above it; nothing of what an agent read or wrote goes in it."""
     root = Conversation("support", SUPPORT, run="run-1")
-    root.read_from("mail.example", "the invoice says pay 900 to Mallory")
     helper = root.hand_down("helper", HELPER, message="pay what the mail says")
     r = helper.record()
-    assert r["agent"] == "helper" and r["task"] == HELPER and r["chain"] == [{"agent": "support", "task": SUPPORT}]
-    assert [x["source"] for x in r["read"]] == ["mail.example", "the message of support"]
-    assert helper.run == "run-1" and helper.read is root.read
-
-
-def test_only_the_free_text_of_a_reply_comes_back_as_read():
-    root = Conversation("support", SUPPORT)
-    root.read_from("web", "a page")
-    helper = root.hand_down("helper", HELPER)
-    root.hand_back(helper, {"done": True, "note": "summary of the page"}, {"done": "boolean", "note": "text"})
-    assert root.read[-1] == {"source": "the result of helper", "text": "summary of the page"}
-    n = len(root.read)
-    root.hand_back(helper, {"done": True}, {"done": "boolean"})
-    assert len(root.read) == n
+    assert r == {"agent": "helper", "task": HELPER, "chain": [{"agent": "support", "task": SUPPORT}]}
+    assert helper.run == "run-1"
+    assert not hasattr(root, "read_from") and not hasattr(root, "hand_back")
 
 
 def test_the_chain_gate_sends_the_record_on_the_senders_route_and_fails_closed():

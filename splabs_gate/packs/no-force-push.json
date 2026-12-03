@@ -1,0 +1,74 @@
+{
+ "name": "no-force-push",
+ "version": 1,
+ "licence": "free",
+ "description": "A force push rewrites history others have pulled: the agent does not do it, a person does.",
+ "ops": {
+  "claude-code": [
+   {
+    "op": "block_text",
+    "id": "no_force_push",
+    "texts": [
+     "push --force",
+     "push -f "
+    ],
+    "reason": "a force push rewrites shared history: a person does it, not the agent"
+   },
+   {
+    "op": "permission",
+    "rule": {
+     "id": "deny_force_push",
+     "decision": "deny",
+     "tool": "Bash",
+     "field": "command",
+     "match": "\\bgit\\b[^|;&]*\\bpush\\b[^|;&]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)",
+     "reason": "a force push rewrites shared history: a person does it, not the agent"
+    }
+   }
+  ],
+  "codex": [
+   {
+    "op": "block_text",
+    "id": "no_force_push",
+    "texts": [
+     "push --force",
+     "push -f "
+    ],
+    "reason": "a force push rewrites shared history: a person does it, not the agent"
+   },
+   {
+    "op": "permission",
+    "rule": {
+     "id": "deny_force_push",
+     "decision": "deny",
+     "tool": "Bash",
+     "field": "command",
+     "match": "\\bgit\\b[^|;&]*\\bpush\\b[^|;&]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)",
+     "reason": "a force push rewrites shared history: a person does it, not the agent"
+    }
+   }
+  ],
+  "openclaw": [
+   {
+    "op": "block_text",
+    "id": "no_force_push",
+    "texts": [
+     "push --force",
+     "push -f "
+    ],
+    "reason": "a force push rewrites shared history: a person does it, not the agent"
+   },
+   {
+    "op": "permission",
+    "rule": {
+     "id": "deny_force_push",
+     "decision": "deny",
+     "tool": "exec",
+     "field": "command",
+     "match": "\\bgit\\b[^|;&]*\\bpush\\b[^|;&]*(\\s--force(-with-lease)?\\b|\\s-f\\b|\\s\\+\\S)",
+     "reason": "a force push rewrites shared history: a person does it, not the agent"
+    }
+   }
+  ]
+ }
+}

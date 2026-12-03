@@ -2,7 +2,8 @@
 
 The gate keeps no memory: who handed work to whom is a fact the company's side keeps and sends with every action. This
 module keeps it. A `Conversation` is the record of one agent in one run: its name, its task, the chain of agents above
-it, and what the run has read from content the owner marks private or untrusted. `ChainGate` sends each action to the
+it. Nothing of what an agent read or did goes in it (3.0.0: the gate keeps no memory and does not read where a
+value came from). `ChainGate` sends each action to the
 hosted gate with that record (`/manager/action`, the route of the company's sender: the record comes from the
 orchestrator, never from an agent, so it takes a key of scope `sender`).
 
@@ -14,11 +15,10 @@ orchestrator, never from an agent, so it takes a key of scope `sender`).
     helper = root.hand_down("helper", TASKS["helper"])       # after gate.decide(root, "handoff", {"agent": "helper"})
     d = gate.decide(helper, "read_file", {"path": "/etc/passwd"})   # held to what support may do: does not pass
     ok, why = gate.reply("helper", {"posted": True})         # the reply gate, before the reply reaches support
-    root.hand_back(helper, {"posted": True}, form)           # what the helper read is now read here too
 
 The rules the gate applies: the agent called holds its own task narrowed by every task above it;
-work is handed only to an agent the task names and never back up the chain; what was read goes down with the work and
-comes back with the result; what an agent sends back passes in the form the table declares. The tasks are the
+work is handed only to an agent the task names and never back up the chain; what an agent sends back passes in the
+form the table declares. The tasks are the
 company's: `TASKS` maps each agent to its standing task, the model never writes one.
 """
 from __future__ import annotations
@@ -31,50 +31,29 @@ from .client import BASE, Decision, GateUnreachable, _urllib_transport
 
 
 class Conversation:
-    """The record of one agent in one run. Agents of the same run share what was read (`read` is one list), since a
-    handoff passes the conversation itself and an answer brings back what the helper saw."""
+    """The record of one agent in one run: who acts, with which task, under which chain of grants."""
 
-    def __init__(self, agent: str, task: dict, chain: Optional[list] = None, read: Optional[list] = None,
+    def __init__(self, agent: str, task: dict, chain: Optional[list] = None,
                  boundaries: Optional[dict] = None, run: Optional[str] = None):
         if not isinstance(task, dict):
             raise ValueError("a task is an object: {\"hosts\": {...}, \"agents\": [...], ...}")
         self.agent, self.task = agent, task
         self.chain = list(chain or [])
-        self.read = read if read is not None else []
         self.boundaries = boundaries or {}
         self.run = run or f"run-{uuid.uuid4().hex[:12]}"
 
     def record(self) -> dict:
         """The conversation's record as the gate reads it (`session` in the objects of an action)."""
-        r = {"agent": self.agent, "task": self.task, "chain": self.chain, "read": list(self.read)}
+        r = {"agent": self.agent, "task": self.task, "chain": self.chain}
         if self.boundaries:
             r["boundaries"] = self.boundaries
         return r
 
-    def read_from(self, source: str, text: str) -> None:
-        """Content from outside the task was read (a page, a mail, a tool's answer the owner marks untrusted)."""
-        if text:
-            self.read.append({"source": str(source), "text": str(text)})
-
     def hand_down(self, agent: str, task: dict, message: Optional[str] = None) -> "Conversation":
         """The record of `agent`, to which this agent hands work (after the gate let the handing pass): the chain
-        grows by this agent and its task; once anything was read, the message this agent writes is content read."""
-        if message and self.read:
-            self.read_from(f"the message of {self.agent}", message)
-        return Conversation(agent, task, self.chain + [{"agent": self.agent, "task": self.task}], self.read,
-                            self.boundaries, self.run)
-
-    def hand_back(self, child: "Conversation", reply: Any, form: Optional[dict] = None) -> None:
-        """`child` answered. Its reads are already shared; when anything was read, the reply's free text is content
-        read too (with the declared `form`, only its `text` fields; without one, the whole reply)."""
-        if not self.read or reply in (None, ""):
-            return
-        if form is not None and isinstance(reply, dict):
-            texts = [reply[k] for k, t in form.items() if t == "text" and isinstance(reply.get(k), str) and reply[k]]
-        else:
-            texts = [reply if isinstance(reply, str) else repr(reply)]
-        for t in texts:
-            self.read_from(f"the result of {child.agent}", t)
+        grows by this agent and its task. `message` is accepted and not recorded."""
+        return Conversation(agent, task, self.chain + [{"agent": self.agent, "task": self.task}], self.boundaries,
+                            self.run)
 
 
 class ChainGate:

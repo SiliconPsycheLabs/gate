@@ -1,0 +1,37 @@
+{
+  "id": "splabs-gate",
+  "name": "Silicon Psyche Labs gate",
+  "description": "Sends every tool call to a deterministic gate before it runs: it passes, or it is blocked with the rule's fixed reason.",
+  "categories": ["security"],
+  "activation": {
+    "onStartup": true
+  },
+  "uiHints": {
+    "url": { "label": "Gate address", "placeholder": "https://splabs.io" },
+    "token": { "label": "Gate key", "placeholder": "psa_gate_...", "sensitive": true },
+    "table": { "label": "Rules table", "placeholder": "openclaw_starter" },
+    "agent": { "label": "Agent name on the tape" },
+    "mode": { "label": "Mode (shadow records only, enforce blocks)" },
+    "onDeny": { "label": "When a call does not pass (block, or ask the owner)" },
+    "local": { "label": "Decide on this machine (splabs-gate init sets this)" },
+    "python": { "label": "The Python that has splabs-gate installed" }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "url": { "type": "string" },
+      "token": { "type": "string" },
+      "table": { "type": "string" },
+      "agent": { "type": "string" },
+      "mode": { "type": "string", "enum": ["shadow", "enforce"] },
+      "onDeny": { "type": "string", "enum": ["block", "ask"] },
+      "principal": { "type": "object", "additionalProperties": { "type": "string" } },
+      "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 14000 },
+      "sendResults": { "type": "boolean" },
+      "local": { "type": "boolean" },
+      "python": { "type": "string" },
+      "gateHome": { "type": "string" }
+    }
+  }
+}
