@@ -10,7 +10,13 @@ readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
 authors = [{ name = "Silicon Psyche Labs" }]
-dependencies = ["cel-python>=0.5", "sqlglot>=30", "bashlex>=0.18", "packaging>=23", "cryptography>=42"]
+dependencies = [
+  "cel-python>=0.5", "sqlglot>=30", "bashlex>=0.18", "packaging>=23",
+  # cryptography publishes no Intel Mac wheel from 49.0.0: without the cap an Intel Mac builds it from source
+  # (Rust, maturin) and the install fails on an older toolchain. 48.0.1 is the last with a universal2 wheel.
+  "cryptography>=42; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+  "cryptography>=42,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 keywords = ["agents", "llm", "security", "policy", "tool-calling", "mcp"]
 
 [project.urls]
