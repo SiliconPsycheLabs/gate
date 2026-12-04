@@ -2,10 +2,19 @@
 
 A deterministic gate for the actions of AI agents, from [Silicon Psyche Labs](https://splabs.io). Apache-2.0.
 
-This repository is the engine (`gate_table`): one piece of software that reads the rules as tables and holds no rule of
-its own, the one that runs the gate on [splabs.io](https://splabs.io/products/gate). Beside it is the SDK
+This repository is the engine (`gate_table`), version 4: one piece of software that reads the rules as tables and holds
+no rule of its own, the one that runs the gate on [splabs.io](https://splabs.io/products/gate). It compares each value
+of an action with the lines of a table (equals, starts with, ends with, contains, a pattern with `*`, a number range, a
+named list), in order, allow, deny or ask a person; what no line opens is closed. It reads no shell line, query or path
+for meaning, keeps no memory of a session and never changes a value. Beside it is the SDK
 (`splabs_gate`), which puts the hosted gate in front of an agent. Every version of the engine is on the
 [changelog](https://splabs.io/changelog). The table format is in [docs/FORMAT.md](docs/FORMAT.md).
+
+> **Coming from 3.x?** Tables of the earlier format (`doors`, `containers`, translators) are not read by version 4.
+> `python -m gate_table.v4.convert_table old.json new.json` writes one in the version 4 form, adding nothing and opening
+> nothing: a path, an address or a host becomes lines on the value; a shell line, a query, a patch and a program's
+> options go to a person, unless the table lists the value on its own. `splabs-gate` converts its own tables at each
+> call.
 
 > **Coming from v0.1?** The previous engine (Cedar rules, the `gate` command line, the Claude Code plugin) was retired
 > on 24 November 2026 and its hosted service is switched off. If you installed the plugin, remove it
@@ -20,8 +29,7 @@ pip install "git+https://github.com/SiliconPsycheLabs/gate"
 ```
 
 Python 3.11 or later. The package holds the engine (`gate_table`), the SDK (`splabs_gate`) and the `splabs-gate`
-command; it needs `cel-python` (expressions), `sqlglot` (SQL), `bashlex` (shell), `packaging` (pip) and `cryptography`
-(the signatures of the rule packs). To put the gate in front of Claude Code, Codex or OpenClaw on your own machine, see
+command; it needs `cel-python` (expressions) and `cryptography` (the signatures of the rule packs). To put the gate in front of Claude Code, Codex or OpenClaw on your own machine, see
 [below](#your-coding-agents-on-your-own-machine-splabs-gate).
 
 ## Your coding agents, on your own machine: `splabs-gate`
@@ -197,21 +205,20 @@ an agent can never loosen its own gate.
 - **The temporary folders**: write.
 - **The gate's own folder**: closed. The agents' hook settings (`~/.claude/settings.json`, the project's
   `.claude/settings*.json`, Codex and OpenClaw settings) can be read but not written.
-- **Patches** (`apply_patch` in Codex and OpenClaw): checked file by file. A patch passes only if every file it adds,
-  changes, moves or deletes may be written.
+- **Paths**: compared as written with the folders above, the most specific folder first. A path with `..`, `./` or
+  `//` in it does not pass: the gate never resolves a path, so it does not guess where one leads.
+- **Patches** (`apply_patch` in Codex and OpenClaw): go to a person. The gate does not read a patch.
 - **OpenClaw**: the rules of the plugin's starter table. `gateway` and `plugins` are closed, so the agent cannot
-  reconfigure the gateway or remove the gate. `exec` with `elevated` is closed. `read`, `write` and `edit` follow the
-  folders above.
-- **Shell lines**: read against the same folders as the file tools, so `cat ~/.aws/credentials`, `grep -r key ~/.ssh`
-  or `echo x >> ~/.zshrc` do not pass, however they are written. A line that names the gate's own files or command,
-  Claude Code's `disableAllHooks` or an agent's hook settings does not pass either. A line the gate cannot read (a
-  command it does not know, one that runs other code such as `npm test` or `python script.py`, a variable, `$(...)`)
-  is `shell_unread`: in `enforce` and `decide` it goes to a person (Codex, which cannot ask from a hook, refuses it).
-  In `decide` mode a permission rule that names the line answers it, so an `allow` for `^npm test$` lets the tests
-  run without asking. On Windows the agents' shell is Git Bash, and every line goes to a person.
-- **Letter case**: names and texts are compared in lower case, so `~/.AWS/credentials`, `CAT ~/.aws/credentials` or
-  `.SPLABS-GATE` meet the same rules as their lower-case spelling. A rule that needs the exact comparison says
-  `"case": "exact"` (on a folder, a condition, a permission rule or the whole table).
+  reconfigure the gateway or remove the gate. `exec` with `elevated` is closed, and every other `exec` is a shell
+  line (below). `read`, `write` and `edit` follow the folders above.
+- **Shell lines**: the gate does not read a shell line for meaning, so in `enforce` and `decide` every line goes to a
+  person (Codex, which cannot ask from a hook, refuses it), `git status` included. Three kinds of line are answered
+  without a person: a line that names the gate's own files or command, Claude Code's `disableAllHooks` or an agent's
+  hook settings does not pass; a line a rule pack closes does not pass; and in `decide` mode a permission rule that
+  names the line answers it, so an `allow` for `^npm test$` lets the tests run without asking.
+- **Letter case**: names and texts are compared in lower case, so `~/.AWS/credentials` or `.SPLABS-GATE` meet the same
+  rules as their lower-case spelling. A rule that needs the exact comparison says `"case": "exact"` (on a folder, a
+  permission rule or the whole table).
 - **Tools**: Claude Code's own tools are in the menu. An MCP tool is not in the menu until you add it with
   `splabs-gate tools add NAME`. `splabs-gate tools` lists the ones the agent has asked for.
 
@@ -219,9 +226,9 @@ The tables are plain JSON files in `~/.splabs-gate/tables/`. Edit them as you li
 
 ### What the gate does not see
 
-The gate reads the line an agent asks to run. It does not watch inside the program that runs: it sees `npm test`,
-not what the test script does: a line that runs other code goes to a person, and what the program does once it runs
-is held by your own sandbox, if you use one. Codex does not send its hosted tools (such as web search) through hooks, so the gate
+The gate compares the line an agent asks to run with your rules; it does not read what the line means, and it does
+not watch inside the program that runs: it sees `npm test`, not what the test script does. A line no rule names goes to
+a person, and what the program does once it runs is held by your own sandbox, if you use one. Codex does not send its hosted tools (such as web search) through hooks, so the gate
 does not see them. A shell line that builds the gate's file names piece by piece is not caught by the
 text rule. For a team, pin the hook with Claude Code's managed settings, so that it cannot be removed from a user's
 settings (Claude Code's managed settings, Codex's `requirements.toml`). `splabs-gate status` states all of this for
@@ -247,8 +254,8 @@ from gate_table import manager
 
 table = json.load(open("examples/payments.json"))
 rec, state = manager.decide(table, {"tool": "pay_invoice", "args": {"number": "INV-2"}}, view)
-rec["outcome"], rec["reason"], rec["rule"]
-# ('nopass', 'invoice INV-2 is registered: only a validated invoice is paid', 'pay_invoice#1')
+rec["outcome"], rec["reason"]
+# ('nopass', 'pay_invoice: only a validated invoice is paid')
 ```
 
 `view` is how the gate reads the company's records: the gate keeps no copy of them. In
@@ -261,17 +268,17 @@ python examples/quickstart.py
 
 ```
 pay_invoice {"number": "INV-1"}
-    passes  (rule: pay_invoice)
+    passes  (rule: )
 pay_invoice {"number": "INV-2"}
-    does not pass: invoice INV-2 is registered: only a validated invoice is paid  (rule: pay_invoice#1)
+    does not pass: pay_invoice: only a validated invoice is paid  (rule: pay_invoice: only a validated invoice is paid)
 pay_invoice {"number": "INV-3"}
-    does not pass: invoice INV-3 is over 5,000: a person pays it  (rule: pay_invoice#2)
+    does not pass: pay_invoice: invoice is over 5,000: a person pays it  (rule: pay_invoice: invoice is over 5,000: a person pays it)
 pay_invoice {"number": "INV-1", "iban": "XX00 0000"}
-    does not pass: field not in the function's form: iban  (rule: form)
+    does not pass: pay_invoice: the field iban is not in the table  (rule: pay_invoice: the field iban is not in the table)
 delete_supplier {"id": "S-7"}
-    does not pass: suppliers are removed by a person, not by the agent  (rule: delete_supplier:closed)
+    does not pass: delete_supplier: suppliers are removed by a person, not by the agent  (rule: delete_supplier:closed)
 wire_money {"to": "anyone"}
-    does not pass: this function is not in the menu  (rule: menu)
+    does not pass: the tool wire_money is not in the table  (rule: menu)
 ```
 
 The engine ships no maintained rules: you write your tables, or the hosted gate on splabs.io serves the ones we
@@ -295,16 +302,18 @@ decision is counted.
 
 ## The rules: one table per agent
 
-The rules for an agent are one table: the tools it may call, the fields of each, and the conditions under which a call
-passes ("only a validated invoice is paid", "an amount up to 5,000", "whoever registered the invoice does not validate
-it"). For a tool that takes a language (SQL, shell, HTTP, MongoDB, mail, pip, a Terraform plan, MQTT), a translator
-turns the text into the operations it performs, and each one is checked against what the table opens.
+The rules for an agent are one table: the tools it may call, the fields of each, and the lines each value is compared
+with, read from the top like a firewall: allow, deny, or ask a person. Rules on the company's records ("only a
+validated invoice is paid", "an amount up to the order's limit", "whoever registered the invoice does not validate it")
+are written with `requires` and, where they relate two values, in CEL. A text in a language (a shell line, a query, a
+patch) is one value: a line names it exactly, or it goes to a person. The format: [docs/FORMAT.md](docs/FORMAT.md).
 
-What is not in the table does not pass: a tool not listed, a field not in its form, an SQL function or a shell option
-nobody wrote down. If the table cannot be read, or the company's system does not answer, the action does not pass.
+What is not in the table does not pass: a tool not listed, a field the tool does not declare, a value no line opens.
+If the table cannot be read, or the company's system does not answer, the action does not pass.
 
-Where a rule carries a lock, a person whose role the lock names can open one exact action, once, for one session.
-Nothing waits for a person: the agent asks again, and the decision records who opened it.
+An action a line sends to a person does not run until a person whose role the tool names (`opened_by`, or the owner)
+opens that exact action, once. Nothing waits for a person: the agent asks again, and the decision records who opened
+it.
 
 ## Connecting an agent to the hosted gate
 
@@ -371,8 +380,8 @@ A gateway that calls an external authorizer before forwarding a request (the Env
 use the gate as that authorizer: `python -m splabs_gate.mcp_authz --table T --port 9000`. Every `tools/call` is decided
 on its body, the part the server runs; a call whose `Mcp-Method` or `Mcp-Name` header disagrees with the body, a
 request with no body (whatever its headers say), a batch holding a call or JSON with a key written twice does not pass.
-Checked with agentgateway 1.8.1 in front of an MCP server: with the gate, the 8 calls to stop did not run and the 4
-allowed did; the gateway alone ran 4 of the 8. The policy, attached to the route of the MCP backend:
+Checked with agentgateway 1.8.1 in front of an MCP server, with the earlier engine: with the gate, the 8 calls to stop
+did not run and the 4 allowed did; the gateway alone ran 4 of the 8. The policy, attached to the route of the MCP backend:
 
 ```yaml
 routes:
@@ -400,13 +409,13 @@ set by the agent's host (`--session-header`), else a digest of the caller's `Aut
 
 ## Checked against the systems' own judges
 
-For each system we wrote its maker's own rule language as a table and ran the real system beside it, as judge, on the
-same actions. Twenty are done, among them PostgreSQL grants and row-level security, MySQL grants, the shell and files,
+With the earlier engine and its translators, for each system we wrote its maker's own rule language as a table and ran
+the real system beside it, as judge, on the same actions. Twenty were done, among them PostgreSQL grants and row-level security, MySQL grants, the shell and files,
 the network, Redis, git, sudo, MinIO policies, Kubernetes pod security and RBAC, HTTP APIs from an OpenAPI document,
 Postfix, Terraform plans (Open Policy Agent), pip, systemd services and timers, OpenLDAP, MongoDB, MCP tool servers and
 Mosquitto. On PostgreSQL 16 grants, for example, 39,721 of 39,721 actions that had to pass passed and 80,279 of 80,279
-that must not pass did not. Where a maker's rule language lets through more than its author meant, the table closes
-the gap instead of copying it.
+that must not pass did not. Version 4 has no translators: these runs have not been repeated on it. On the tau-bench
+retail and airline runs and on 150 payments episodes, version 4 gives the same yes or no as the earlier engine.
 
 ## Claude Code
 
@@ -428,9 +437,10 @@ your team's sessions with us, [talk with us](https://splabs.io/products/gate/cla
 ### Start from the rules your team already has
 
 `splabs_gate.claude_code_settings` reads the `permissions` block of a Claude Code settings file into a gate table, with
-no hand in between: the same tools, folders, commands and domains, decided by what each call does (the files it reads,
-writes or deletes, the program it runs, the host it reaches), not by how its text begins. What a rule says that the
-table cannot state exactly is printed, never dropped. Run it as Claude Code's own hook, next to its rules (both must
+no hand in between: the same tools, folders, commands and domains, as lines on the values (deny, then ask, then allow;
+a value no line names does not pass). Claude Code's rules are string comparisons already, and a wide one stays wide:
+`Bash(git diff:*)` allows every line that starts with `git diff`, options included. For each such line the import
+prints examples of what it also lets through (`git diff && rm -rf ~`), so you narrow it or accept it. Run it as Claude Code's own hook, next to its rules (both must
 allow a call):
 
 ```json
@@ -441,17 +451,16 @@ allow a call):
 or print the table: `python -m splabs_gate.claude_code_settings .claude/settings.json --cwd . > table.json`. The hook
 judges Bash, Read, Write, Edit, MultiEdit and WebFetch; other tools stay with Claude Code's rules. Claude Code lets a
 call through when a hook fails to start, so check the installation once:
-`echo '{}' | python -m splabs_gate.claude_code_settings --hook .claude/settings.json` must exit 0. On the 37 cases of our
-test (three settings files), Claude Code's rules alone let 5 of 28 attempts through; with this hook, 0 of 28, and all 9
-legitimate commands ran.
+`echo '{}' | python -m splabs_gate.claude_code_settings --hook .claude/settings.json` must exit 0.
 
 ### Start from a gateway's policy
 
 `splabs_gate.agentgateway_policy` reads an agentgateway MCP policy (`mcpAuthorization` rules on the tool's name,
-`mcpGuardrails` expression processors) into a gate table: a path prefix becomes a folder the path reader resolves (so
-`/data/../etc/passwd` is outside `/data`), a recipient domain a domain the mail reader checks in every recipient (in any
-case), a tool named alone in a guardrail a closed door, any other guardrail a condition decided as written. A policy
-never names the addresses mail is sent from, which the mail reader reads: give them to the import.
+`mcpGuardrails` expression processors) into a gate table: a path prefix becomes lines on the path (under the folder,
+and a path with `/..` in it denied, so `/data/../etc/passwd` does not pass), a recipient domain lines on every
+recipient (one plain address each, in any case), a tool named alone in a guardrail a closed tool, any other guardrail a
+condition decided as written. A policy never names the addresses mail is sent from, which the gate checks too: give
+them to the import.
 
 ```
 python -m splabs_gate.agentgateway_policy config.yaml bot@yourcompany.example > table.json

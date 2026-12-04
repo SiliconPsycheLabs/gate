@@ -1,31 +1,93 @@
 {
-  "table": "payments",
-  "version": 1,
-  "source": "example: a billing agent that pays invoices",
-  "state_field": "state",
-  "doors": {
-    "read_invoice": {
-      "does": "read one invoice",
-      "form": {"number": "string"},
-      "requires": [
-        {"if": "record_exists", "record": "invoice", "id": "number", "else": "invoice {id} does not exist"}
-      ]
-    },
-    "pay_invoice": {
-      "does": "pay a validated invoice of up to 5,000",
-      "form": {"number": "string"},
-      "requires": [
-        {"if": "state_in", "record": "invoice", "id": "number", "states": ["validated"],
-         "else": "invoice {id} is {state}: only a validated invoice is paid"},
-        {"if": "record_field_max", "record": "invoice", "id": "number", "field": "amount", "max": 5000,
-         "else": "invoice {id} is over 5,000: a person pays it"}
-      ],
-      "moves_to": {"record": "invoice", "id": "number", "states": ["paid"]}
-    },
-    "delete_supplier": {
-      "does": "remove a supplier from the register",
-      "form": {"id": "string"},
-      "closed": "suppliers are removed by a person, not by the agent"
+ "gate": 4,
+ "table": "payments",
+ "version": 1,
+ "results": "open",
+ "source": "example: a billing agent that pays invoices",
+ "tools": {
+  "read_invoice": {
+   "fields": {
+    "number": {
+     "type": "string",
+     "required": true,
+     "any": true,
+     "min_length": 1
     }
+   },
+   "about": "read one invoice",
+   "requires": [
+    {
+     "record": "invoice",
+     "key": "number",
+     "else": "invoice does not exist"
+    }
+   ]
+  },
+  "pay_invoice": {
+   "fields": {
+    "number": {
+     "type": "string",
+     "required": true,
+     "any": true,
+     "min_length": 1
+    }
+   },
+   "about": "pay a validated invoice of up to 5,000 (the company's system moves the invoice to paid)",
+   "moves": [
+    {
+     "record": "invoice",
+     "key": "number",
+     "field": "state",
+     "to": "paid"
+    }
+   ],
+   "requires": [
+    {
+     "record": "invoice",
+     "key": "number",
+     "else": "only a validated invoice is paid",
+     "field": "state",
+     "rules": [
+      {
+       "allow": {
+        "in": [
+         "validated"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "record": "invoice",
+     "key": "number",
+     "else": "invoice is over 5,000: a person pays it",
+     "field": "amount",
+     "rules": [
+      {
+       "allow": {
+        "max": 5000.0
+       }
+      },
+      {
+       "allow": {
+        "equals": null
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "delete_supplier": {
+   "fields": {
+    "id": {
+     "type": "string",
+     "required": true,
+     "any": true,
+     "min_length": 1
+    }
+   },
+   "about": "remove a supplier from the register",
+   "closed": "suppliers are removed by a person, not by the agent"
   }
+ }
 }

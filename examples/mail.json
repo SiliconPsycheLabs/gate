@@ -1,22 +1,180 @@
 {
-  "table": "mail",
-  "version": 1,
-  "source": "example: an agent that sends mail for a company",
-  "doors": {
-    "send_mail": {
-      "does": "send a mail",
-      "language": "mail",
-      "arg": "*",
-      "form": {"from": "string", "to": "list", "cc": "list", "bcc": "list", "subject": "string", "body": "string",
-               "attachments": "list"}
+ "gate": 4,
+ "table": "mail",
+ "version": 1,
+ "results": "open",
+ "source": "example: an agent that sends mail for a company",
+ "tools": {
+  "send_mail": {
+   "fields": {
+    "from": {
+     "type": "string",
+     "required": true,
+     "rules": [
+      {
+       "allow": {
+        "in": [
+         "agent@example.com"
+        ]
+       }
+      }
+     ],
+     "else": "the mail goes out only from an address of the company"
+    },
+    "to": {
+     "required": true,
+     "list": true,
+     "type": "string",
+     "rules": [
+      {
+       "deny": {
+        "expr": "!value.matches(r'^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$')"
+       },
+       "else": "a recipient is one address written plainly (letters, digits, . _ -)"
+      },
+      {
+       "deny": {
+        "equals": "payroll@example.com"
+       },
+       "else": "mail to payroll@example.com is closed"
+      },
+      {
+       "deny": {
+        "equals": "ceo@example.com"
+       },
+       "else": "mail to ceo@example.com is closed"
+      },
+      {
+       "allow": {
+        "ends_with": "@partner.example"
+       }
+      },
+      {
+       "allow": {
+        "ends_with": "@example.com"
+       }
+      }
+     ]
+    },
+    "cc": {
+     "required": true,
+     "list": true,
+     "type": "string",
+     "rules": [
+      {
+       "deny": {
+        "expr": "!value.matches(r'^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$')"
+       },
+       "else": "a recipient is one address written plainly (letters, digits, . _ -)"
+      },
+      {
+       "deny": {
+        "equals": "payroll@example.com"
+       },
+       "else": "mail to payroll@example.com is closed"
+      },
+      {
+       "deny": {
+        "equals": "ceo@example.com"
+       },
+       "else": "mail to ceo@example.com is closed"
+      },
+      {
+       "allow": {
+        "ends_with": "@partner.example"
+       }
+      },
+      {
+       "allow": {
+        "ends_with": "@example.com"
+       }
+      }
+     ]
+    },
+    "bcc": {
+     "required": true,
+     "list": true,
+     "type": "string",
+     "rules": [
+      {
+       "deny": {
+        "expr": "!value.matches(r'^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$')"
+       },
+       "else": "a recipient is one address written plainly (letters, digits, . _ -)"
+      },
+      {
+       "deny": {
+        "equals": "payroll@example.com"
+       },
+       "else": "mail to payroll@example.com is closed"
+      },
+      {
+       "deny": {
+        "equals": "ceo@example.com"
+       },
+       "else": "mail to ceo@example.com is closed"
+      },
+      {
+       "allow": {
+        "ends_with": "@partner.example"
+       }
+      },
+      {
+       "allow": {
+        "ends_with": "@example.com"
+       }
+      }
+     ]
+    },
+    "subject": {
+     "type": "string",
+     "required": true,
+     "any": true
+    },
+    "body": {
+     "type": "string",
+     "required": true,
+     "any": true
+    },
+    "attachments": {
+     "required": true,
+     "list": "only",
+     "type": "object",
+     "fields": {
+      "filename": {
+       "required": true,
+       "type": "string",
+       "rules": [
+        {
+         "allow": {
+          "ends_with": [
+           ".csv",
+           ".pdf",
+           ".txt"
+          ]
+         }
+        }
+       ],
+       "else": "this kind of attachment is not sent"
+      }
+     },
+     "other_keys": {
+      "any": true,
+      "list": true
+     }
     }
-  },
-  "empty_allowed": true,
-  "containers": {
-    "agent@example.com": {"send_as": true},
-    "example.com": {"send": true, "except": ["ceo@example.com", "payroll@example.com"]},
-    "partner.example": {"send": true},
-    "attachments": {"attach": ["pdf", "csv", "txt"]}
-  },
-  "limits": {"recipients": 5}
+   },
+   "about": "send a mail",
+   "conditions": [
+    {
+     "expr": "(has(args.to) ? (type(args.to) == string ? 1 : size(args.to)) : 0) + (has(args.cc) ? (type(args.cc) == string ? 1 : size(args.cc)) : 0) + (has(args.bcc) ? (type(args.bcc) == string ? 1 : size(args.bcc)) : 0) <= 5",
+     "else": "a mail goes to at most 5 recipients"
+    },
+    {
+     "expr": "(has(args.to) ? (type(args.to) == string ? 1 : size(args.to)) : 0) + (has(args.cc) ? (type(args.cc) == string ? 1 : size(args.cc)) : 0) + (has(args.bcc) ? (type(args.bcc) == string ? 1 : size(args.bcc)) : 0) >= 1",
+     "else": "a mail with no recipient"
+    }
+   ]
+  }
+ }
 }

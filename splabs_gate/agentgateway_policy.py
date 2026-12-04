@@ -5,19 +5,20 @@ for MCP: `mcpAuthorization` (CEL over the tool's name: which tools may be called
 processors (CEL over the call, a reject when the condition holds). Read as written, those rules judge the text of an
 argument (`path.startsWith("/data/")` lets `/data/../etc/passwd` through; `to.endsWith("@northwind.example")` refuses
 `CFO@NORTHWIND.EXAMPLE` and lets a second recipient through). This compiles the policy, with no hand in between, into a
-table the engine decides by what the call does: a path prefix becomes a folder the path reader resolves, a recipient
-domain becomes a domain the mail reader reads in every recipient. What the import cannot state exactly is listed, never
-dropped; a rule it does not recognise is kept as a CEL condition on the call, decided as written.
+table of the gate version 4 (lines on the values, `gate_table.v4.convert_table`): a path prefix becomes lines on the
+path, the path under the folder and a path with `/..` in it denied first (the value is never resolved); a recipient
+domain becomes lines on every recipient, one plain address each (letters, digits, `.`, `_`, `-`), compared in lower
+case. What the import cannot state exactly is listed, never dropped; a rule it does not recognise is kept as a CEL
+condition on the call, decided as written.
 
 Recognised forms (whitespace and quotes as agentgateway writes them):
 - authorization: `mcp.tool.name == "T"`, `mcp.tool.name in ["T", ...]`: the tool's door opens;
 - guardrail `mcp.params.name == "T"`: the door is closed, with the processor's `reject` as the reason;
-- guardrail `mcp.params.name == "T" && !mcp.params.arguments.F.startsWith("P")`: the field F is a path, decided by the
-  path reader, inside the folder P (read for a tool whose name reads, `read`, `get`, `list`, `search`, `open`, `view`;
-  write otherwise);
-- guardrail `mcp.params.name == "T" && !mcp.params.arguments.F.endsWith("@D")`: the call is a mail, every recipient read
-  by the mail reader, the domain D open; the addresses mail is sent from are given to the import (`senders`), since the
-  policy does not name them and the mail reader reads the sender too;
+- guardrail `mcp.params.name == "T" && !mcp.params.arguments.F.startsWith("P")`: the field F is a path inside the
+  folder P (read for a tool whose name reads, `read`, `get`, `list`, `search`, `open`, `view`; write otherwise);
+- guardrail `mcp.params.name == "T" && !mcp.params.arguments.F.endsWith("@D")`: the call is a mail, every recipient (one
+  text or a list) at the domain D; the addresses mail is sent from are given to the import (`senders`), since the
+  policy does not name them and the sender is checked too;
 - any other guardrail: `!(<condition>)` on the tool's door, `mcp.params.arguments` read as `args.arguments`.
 
     python -m splabs_gate.agentgateway_policy config.yaml [sender@company ...] > table.json
@@ -126,7 +127,8 @@ def from_policy(cfg, senders=()):
     table = {"table": "imported_agentgateway", "empty_allowed": True, "containers": conts,
              "schemas": {"path_read": {"cwd": "/", "containers": paths}, "path_write": {"cwd": "/", "containers": paths}},
              "doors": doors, "source": "imported from an agentgateway MCP policy (mcpAuthorization, mcpGuardrails)"}
-    return table, notes
+    from gate_table.v4.convert_table import Converter      # written as lines on the values: the gate version 4
+    return Converter(table).table(), notes
 
 
 def main(argv=None):

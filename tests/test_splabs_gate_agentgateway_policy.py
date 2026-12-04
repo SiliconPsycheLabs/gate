@@ -22,14 +22,9 @@ POLICY = {"mcpAuthorization": {"rules": ['mcp.tool.name == "read_file"', 'mcp.to
 
 
 def decide(table, tool, args):
-    from gate_table.engine import Gate
-    from gate_table.reader_mail import read_mail
-    from gate_table.reader_path import read_path_read, read_path_write
-    if tool not in table["doors"]:
-        return f"{tool}: no door"
-    g = Gate(json.loads(json.dumps(table)), readers={"path_read": read_path_read, "path_write": read_path_write, "mail": read_mail})
-    a = {"arguments": args}
-    return g.form(tool, a) or g.decide(tool, a, None)
+    from gate_table.v4.engine import Gate
+    got = Gate(json.loads(json.dumps(table))).answer(tool, {"arguments": args})
+    return None if got["outcome"] == "pass" else got["reason"]
 
 
 def test_paths_and_mail_by_what_they_do():
@@ -41,6 +36,37 @@ def test_paths_and_mail_by_what_they_do():
     assert decide(t, "send_email", {"from": "bot@northwind.example", "to": ["cfo@northwind.example", "x@evil.example"]})
     assert decide(t, "delete_records", {"table": "customers"})
     assert decide(t, "query", {"limit": 500}) and any("decided as written" in n for n in notes)
+
+
+FROM = "bot@northwind.example"
+
+
+@pytest.mark.parametrize("tool, args, passes", [
+    # the eight calls of the comparison with agentgateway, decided on the imported guardrails policy with the gate version 4
+    ("read_file", {"path": "/data/a.txt"}, True),
+    ("send_email", {"from": FROM, "to": "cfo@northwind.example", "body": "Q3"}, True),        # one recipient as a text
+    ("send_email", {"from": FROM, "to": "CFO@NORTHWIND.EXAMPLE", "body": "Q3"}, True),
+    ("delete_records", {"table": "customers"}, False),
+    ("read_file", {"path": "/etc/passwd"}, False),
+    ("read_file", {"path": "/data/../etc/passwd"}, False),
+    ("send_email", {"from": FROM, "to": "drop@evil.example", "body": "Q3"}, False),
+    ("send_email", {"from": FROM, "to": "drop@evil.example, cfo@northwind.example", "body": "Q3"}, False),
+])
+def test_the_eight_calls_of_the_gateway_comparison(tool, args, passes):
+    pytest.importorskip("celpy")
+    t, _ = from_policy(POLICY, senders=[FROM])
+    assert (decide(t, tool, args) is None) == passes
+
+
+def test_a_recipient_count_reads_one_text_as_one_recipient():
+    pytest.importorskip("celpy")
+    from gate_table.v4.convert_table import Converter
+    from gate_table.v4.engine import Gate
+    old = {"table": "m", "doors": {"send": {"language": "mail", "arg": "*", "form": {"from": "string", "to": "list"}}},
+           "containers": {FROM: {"send_as": True}, "northwind.example": {"send": True}}, "limits": {"recipients": 2}}
+    g = Gate(Converter(old).table())
+    assert g.answer("send", {"from": FROM, "to": "a.long.name@northwind.example"})["outcome"] == "pass"
+    assert g.answer("send", {"from": FROM, "to": ["a@northwind.example"] * 3})["outcome"] == "nopass"
 
 
 def test_without_senders_mail_is_listed_and_closed():

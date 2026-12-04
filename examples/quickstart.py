@@ -1,4 +1,4 @@
-"""The gate on an example table: every action passes or does not pass, with the rule that decided.
+"""The gate, version 4, on an example table: every action passes or does not pass, with the rule that decided.
 
     pip install "git+https://github.com/SiliconPsycheLabs/gate"
     python examples/quickstart.py
@@ -24,31 +24,20 @@ class Records:
     }
 
     def record(self, kind, key):
+        """A record the action names (`requires`, `bind`); None when there is none: then nothing passes."""
         return self.invoices.get(key) if kind == "invoice" else None
 
-    def all(self, kind):
-        return {}
-
     def listed(self, name):
+        """One of the company's lists (`{"list": name}` in a line)."""
         return []
 
-    def count(self, language, probe):
-        return 0
-
-    def compiles(self, language, text):
-        return False
-
-    def schema(self, language):
-        return {"tables": {}, "views": {}}
-
     def actor(self):
+        """Who acts, asked only when a rule reads `principal`."""
         return "billing-agent"
 
     def clock(self):
+        """The company's clock, asked only when a rule reads `now`."""
         return "10:00"
-
-    def day(self):
-        return "2026-11-24"
 
 
 ACTIONS = [

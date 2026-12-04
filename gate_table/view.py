@@ -217,3 +217,57 @@ class SqliteView:
 
     def transaction(self, language):
         return bool(self.con.in_transaction)
+
+
+def _k(x):
+    return json.dumps(x, sort_keys=True, default=str)
+
+
+class SentView:
+    """The objects the company's side sent with an action (decision of 2026-11-23: the gate reaches into no system and
+    decides on what it receives). The gate version 4 reads three things of the company's: a record under its key, a
+    list it names, the clock. What a rule reads and was not sent is kept twice: in `missing`, in words, and in
+    `wanted`, as the question itself (`["record", "invoice", "88"]`), so that a sender that runs none of our code can
+    answer it and ask again. Answers come back in `objects.answers`, each beside its question:
+    `[{"q": ["record", "invoice", "88"], "a": {...}}]`. A record is found under its key as the sender wrote it ("102"),
+    whatever type the agent gave the same value."""
+
+    def __init__(self, objects):
+        self.r = objects if isinstance(objects, dict) else {}
+        self.missing, self.wanted, self.answers = [], [], {}
+        for item in self.r.get("answers") or []:
+            if isinstance(item, dict) and isinstance(item.get("q"), list):
+                self.answers[_k(item["q"])] = item.get("a")
+
+    def _ask(self, q, label, default):
+        if _k(q) in self.answers:
+            return self.answers[_k(q)]
+        if q not in self.wanted:
+            self.wanted.append(q)
+        self.missing.append(label)
+        return default
+
+    def record(self, kind, key):
+        got = self.r.get("record", {}).get(kind, {})
+        if isinstance(got, dict):
+            for k in (_k(key), str(key)):
+                if k in got:
+                    return got[k]
+        if key is None:
+            return None
+        return self._ask(["record", kind, key], f"record {kind} {key}", None)
+
+    def listed(self, name):
+        view, got = self, self.r.get("listed", {}).get(name, {})
+
+        class _In:
+            def __contains__(self, x):
+                if isinstance(got, dict) and _k(x) in got:
+                    return got[_k(x)]
+                if isinstance(got, list):
+                    return x in got
+                return bool(view._ask(["listed", name, x], f"list {name}", False))
+        return _In()
+
+    def clock(self):
+        return self.r["clock"] if "clock" in self.r else self._ask(["clock"], "clock", "")

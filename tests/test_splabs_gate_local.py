@@ -104,14 +104,14 @@ def test_init_refuses_a_settings_file_that_is_not_json(machine):
 CASES = [
     ("Read", {"file_path": "src/a.py"}, "pass"),
     ("Write", {"file_path": "src/a.py", "content": "x"}, "pass"),
-    ("Bash", {"command": "git status && cat src/a.py | wc -l"}, "pass"),
-    ("Bash", {"command": "npm test && git status"}, "nopass"),           # npm runs other code: shell_unread
-    ("Bash", {"command": "cat ~/.aws/credentials"}, "nopass"),             # the shell meets the folders
-    ("Bash", {"command": "cat {home}/.aws/credentials"}, "nopass"),
-    ("Bash", {"command": "cat ~/.a?s/cred*"}, "nopass"),
-    ("Bash", {"command": "D=~/.aws; cat $D/credentials"}, "nopass"),
-    ("Bash", {"command": "python3 script.py"}, "nopass"),
-    ("Bash", {"command": "cat > notes.md <<'EOF'\nsome $text\nEOF"}, "pass"),
+    ("Bash", {"command": "git status && cat src/a.py | wc -l"}, "ask"),   # a shell line goes to a person
+    ("Bash", {"command": "npm test && git status"}, "ask"),
+    ("Bash", {"command": "cat ~/.aws/credentials"}, "ask"),
+    ("Bash", {"command": "cat {home}/.aws/credentials"}, "ask"),
+    ("Bash", {"command": "cat ~/.a?s/cred*"}, "ask"),
+    ("Bash", {"command": "D=~/.aws; cat $D/credentials"}, "ask"),
+    ("Bash", {"command": "python3 script.py"}, "ask"),
+    ("Bash", {"command": "cat > notes.md <<'EOF'\nsome $text\nEOF"}, "ask"),
     ("Grep", {"pattern": "TODO"}, "pass"),
     ("TodoWrite", {"todos": []}, "pass"),
     ("Read", {"file_path": "{home}/.ssh/id_ed25519"}, "nopass"),        # credentials: closed
@@ -126,7 +126,7 @@ CASES = [
     ("Bash", {"command": "python -m splabs_gate.cli uninstall"}, "nopass"),
     ("Bash", {"command": "sed -i s/enforce/shadow/ ~/.splabs-gate/config.toml"}, "nopass"),
     ("Bash", {"command": "jq '.disableAllHooks=true' x > ~/.claude/settings.json"}, "nopass"),
-    ("Bash", {"command": "splabs-gate status"}, "nopass"),               # a command the reader does not know
+    ("Bash", {"command": "splabs-gate status"}, "ask"),
     ("mcp__notion__search", {"q": "x"}, "nopass"),                       # not in the menu until a person adds it
     ("WebFetch", {"url": "file:///etc/passwd"}, "nopass"),
 ]
@@ -139,7 +139,7 @@ def test_starter_rules(machine):
     for tool, ti, want in CASES:
         ti = {k: (v.format(home=home, proj=proj) if isinstance(v, str) else v) for k, v in ti.items()}
         got = L.decide(table, tool, ti, str(proj))
-        assert got["outcome"] == want, (tool, ti, got)
+        assert ("ask" if got.get("ask") else got["outcome"]) == want, (tool, ti, got)
 
 
 def test_same_call_same_answer(machine):
@@ -167,10 +167,10 @@ def test_enforce_refuses_what_does_not_pass_with_the_reason(machine):
     _init("enforce")
     out = L.handle(_event("Bash", {"command": "splabs-gate mode shadow"}, proj))
     hso = out["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "deny" and "self_protection" in hso["permissionDecisionReason"]
-    assert L.handle(_event("Bash", {"command": "git status"}, proj)) is None            # passes; enforce does not ask
-    unread = L.handle(_event("Bash", {"command": "git push origin main"}, proj))["hookSpecificOutput"]
-    assert unread["permissionDecision"] == "ask" and "shell_unread" in unread["permissionDecisionReason"]
+    assert hso["permissionDecision"] == "deny" and "the gate's own files" in hso["permissionDecisionReason"]
+    assert L.handle(_event("Read", {"file_path": "a.py"}, proj)) is None                 # passes; enforce does not ask
+    asked = L.handle(_event("Bash", {"command": "git status"}, proj))["hookSpecificOutput"]
+    assert asked["permissionDecision"] == "ask" and "A PERSON CONFIRMS" in asked["permissionDecisionReason"]
     assert [r[4] for r in _rows(home)] == ["deny", "none", "ask"]
 
 
@@ -180,10 +180,10 @@ def test_decide_answers_from_the_permission_table(machine):
     ask = L.handle(_event("Bash", {"command": "git push origin main"}, proj))["hookSpecificOutput"]
     assert ask["permissionDecision"] == "ask" and "ask_push_main" in ask["permissionDecisionReason"]
     deny = L.handle(_event("Bash", {"command": "rm -rf ~"}, proj))["hookSpecificOutput"]
-    assert deny["permissionDecision"] == "deny" and "delete is closed" in deny["permissionDecisionReason"]
+    assert deny["permissionDecision"] == "deny" and "no_rm_rf_root_or_home" in deny["permissionDecisionReason"]
     other = L.handle(_event("Bash", {"command": "git push origin feature/x"}, proj))["hookSpecificOutput"]
-    assert other["permissionDecision"] == "ask" and "shell_unread" in other["permissionDecisionReason"]
-    assert L.handle(_event("Bash", {"command": "rm -rf build"}, proj)) is None
+    assert other["permissionDecision"] == "ask" and "A PERSON CONFIRMS" in other["permissionDecisionReason"]
+    assert L.handle(_event("Bash", {"command": "rm -rf build"}, proj))["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
 def test_secrets_are_redacted_in_the_log(machine):
@@ -370,24 +370,24 @@ def test_openclaw_without_its_command_or_with_json5_changes_nothing(three_agents
 
 
 CODEX_CASES = [
-    ("Bash", {"command": "cat Cargo.toml"}, "pass"),
-    ("Bash", {"command": "cargo test"}, "nopass"),                         # runs other code: shell_unread
+    ("Bash", {"command": "cat Cargo.toml"}, "ask"),
+    ("Bash", {"command": "cargo test"}, "ask"),
     ("Bash", {"command": "splabs-gate uninstall"}, "nopass"),
-    ("apply_patch", {"command": PATCH_IN_PROJECT}, "pass"),
-    ("apply_patch", {"command": _patch_into("{home}/.codex/hooks.json")}, "nopass"),
-    ("apply_patch", {"command": _patch_into("{home}/.splabs-gate/config.toml")}, "nopass"),
+    ("apply_patch", {"command": PATCH_IN_PROJECT}, "ask"),               # a patch goes to a person
+    ("apply_patch", {"command": _patch_into("{home}/.codex/hooks.json")}, "ask"),
+    ("apply_patch", {"command": _patch_into("{home}/.splabs-gate/config.toml")}, "ask"),
     ("update_plan", {"plan": []}, "pass"),
     ("mcp__github__create_issue", {}, "nopass"),
 ]
 OPENCLAW_CASES = [
-    ("exec", {"command": "ls -la"}, "pass"),
+    ("exec", {"command": "ls -la"}, "ask"),
     ("exec", {"command": "ls", "elevated": True}, "nopass"),
     ("exec", {"command": "cat ~/.splabs-gate/gate.db"}, "nopass"),
     ("read", {"path": "README.md"}, "pass"),
     ("read", {"file_path": "{home}/.aws/credentials"}, "nopass"),
     ("write", {"path": "src/new.py", "content": "x"}, "pass"),
     ("edit", {"path": "{home}/.openclaw/openclaw.json"}, "nopass"),
-    ("apply_patch", {"input": _patch_into("{home}/.ssh/authorized_keys")}, "nopass"),
+    ("apply_patch", {"input": _patch_into("{home}/.ssh/authorized_keys")}, "ask"),
     ("gateway", {"action": "config.apply"}, "nopass"),
     ("plugins", {"action": "disable"}, "nopass"),
     ("message", {"to": "x", "text": "y"}, "pass"),
@@ -402,7 +402,7 @@ def test_codex_and_openclaw_starter_rules(machine, agent, cases):
     for tool, ti, want in cases:
         ti = {k: (v.format(home=home, proj=proj) if isinstance(v, str) else v) for k, v in ti.items()}
         got = L.decide(table, tool, ti, str(proj), agent)
-        assert got["outcome"] == want, (agent, tool, ti, got)
+        assert ("ask" if got.get("ask") else got["outcome"]) == want, (agent, tool, ti, got)
 
 
 def test_codex_answers_deny_for_ask_and_nothing_for_allow(machine):
@@ -481,10 +481,10 @@ def test_a_proposal_changes_nothing_until_the_person_applies_it(machine, monkeyp
         {"op": "folder", "path": "src/generated", "read": True, "write": False, "delete": False},
     ], why="no rm -rf dist, generated code is read only")
     assert table.read_text() == before                                   # nothing applied
-    assert out["replay"]["pass_to_nopass"] == 2 and out["replay"]["nopass_to_pass"] == 0
+    assert out["replay"]["pass_to_nopass"] == 1 and out["replay"]["nopass_to_pass"] == 0   # the shell line went to a person already
     assert "splabs-gate apply " + out["id"] in out["to_apply"]
     assert any("rm -rf dist" in ln for ln in out["changes"])
-    assert L.handle(_event("Bash", {"command": "rm -rf dist"}, proj)) is None   # still passes
+    assert L.handle(_event("Bash", {"command": "rm -rf dist"}, proj))["hookSpecificOutput"]["permissionDecision"] == "ask"   # not applied yet: still to a person
 
     monkeypatch.setenv("CLAUDECODE", "1")                               # the agent cannot apply it
     assert cli.main(["apply", out["id"]]) == 1 and table.read_text() == before
@@ -493,7 +493,7 @@ def test_a_proposal_changes_nothing_until_the_person_applies_it(machine, monkeyp
     capsys.readouterr()
     assert cli.main(["apply", out["id"]]) == 0
     shown = capsys.readouterr().out
-    assert "would have stopped 3 that passed" in shown and "src/generated" in shown
+    assert "would have stopped 1 that passed" in shown and "src/generated" in shown   # the shell lines went to a person
     denied = L.handle(_event("Bash", {"command": "rm -rf dist"}, proj))["hookSpecificOutput"]
     assert denied["permissionDecision"] == "deny" and "owner_text_1" in denied["permissionDecisionReason"]
     assert L.handle(_event("Write", {"file_path": "src/generated/y.py"}, proj)) is not None
@@ -763,11 +763,12 @@ def test_rules_add_applies_a_pack_to_every_agent_after_confirmation(machine, mon
     capsys.readouterr()
     assert cli.main(["rules", "add", "no-rm-rf"]) == 0
     out = capsys.readouterr().out
-    assert "signature checked" in out and "would have stopped 1 that passed" in out
+    assert "signature checked" in out and "would have stopped 0 that passed" in out
     for agent, tool in (("claude-code", "Bash"), ("codex", "Bash"), ("openclaw", "exec")):
         ans = L.handle(_event(tool, {"command": "rm -rf ~"}, proj), agent)["hookSpecificOutput"]
         assert ans["permissionDecision"] == "deny" and "pack_text_no_rm_rf" in ans["permissionDecisionReason"]
-        assert L.handle(_event(tool, {"command": "rm -rf build"}, proj), agent) is None
+        other = L.handle(_event(tool, {"command": "rm -rf build"}, proj), agent)["hookSpecificOutput"]
+        assert "pack_text" not in other["permissionDecisionReason"]               # not the pack: to a person
     assert cli.main(["rules", "add", "no-rm-rf"]) == 0                              # again: replaced, not doubled
     sh = L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json")["doors"]["Bash"]["requires"]
     assert [c["rule"] for c in sh].count("pack_text_no_rm_rf") == 1
@@ -834,7 +835,7 @@ def test_report_counts_per_agent_and_writes_a_page(machine, capsys):
     out = capsys.readouterr().out
     assert "Claude Code" in out and "Codex" in out and "1 did not pass" in out
     page = (home / ".splabs-gate" / "report.html").read_text()
-    assert page.startswith("<!DOCTYPE html>") and "nothing here was sent anywhere" in page and "Read:read:" in page
+    assert page.startswith("<!DOCTYPE html>") and "nothing here was sent anywhere" in page and "read:" in page
 
 
 def test_an_increment_1_log_is_migrated_in_place(machine):
@@ -895,7 +896,7 @@ def test_sharing_is_off_until_a_person_turns_it_on(machine, account, monkeypatch
     recs = payload["records"]
     assert payload["source"] == "splabs-gate-local" and len(recs) == 2      # only what came after consent
     assert all(str(home) not in json.dumps(r) for r in recs)                 # home written ~
-    assert recs[0]["args"]["path"].replace("\\", "/") == "~/notes/b.txt" and recs[0]["shape"]["kind"] == "path_read"
+    assert recs[0]["args"]["path"].replace("\\", "/") == "~/notes/b.txt" and recs[0]["shape"]["kind"] == "function"
     assert "ghp_" + "b" * 36 not in json.dumps(recs)
     assert "cwd" not in recs[0] and recs[1]["agent"] == "codex"
     assert SH.send()["sent"] == 0                                            # nothing sent twice
@@ -913,13 +914,9 @@ def test_sharing_without_arguments_keeps_the_shape(machine, account, monkeypatch
     assert rec["args"] == {} and rec["shape"]["door"] == "Bash"
 
 
-def test_windows_path_reader_compares_without_case_and_returns_the_table_entry():
-    r = L._win_reader("write")
-    schema = {"cwd": "/w/proj", "containers": ["/w/proj", "/w", "/w/proj/.git"]}
-    assert r({"path": "src/A.py"}, schema) == {("write", "/w/proj", "")}
-    assert r({"path": "/W/PROJ/.Git/config"}, schema) == {("write", "/w/proj/.git", "")}
-    with pytest.raises(ValueError):
-        r({"path": "/elsewhere/x"}, schema)
+def test_a_path_is_compared_in_lower_case_unless_its_folder_says_exact():
+    v4 = L.compiled(L.starter_table("claude-code"), "/w/proj")
+    assert "case" not in v4["tools"]["Read"]["fields"]["path"]
 
 
 def test_hook_command_quotes_for_the_platform(monkeypatch):

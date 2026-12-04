@@ -1,7 +1,7 @@
-"""splabs-gate on a developer's machine: the folder rules reach the shell.
+"""splabs-gate on a developer's machine: the shell line is a string.
 
-The shell line is read by the shell reader against the same folders as the file tools: a line that reaches a closed
-folder does not pass, a line the reader cannot read is `shell_unread` and goes to a person.
+The gate reads no shell and keeps no sandbox. A shell line goes to a person unless a line of the table names it: the
+person's own permission rules (allow, deny, ask) and the texts that guard the gate's own files are lines on it.
 """
 import json
 import sys
@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-pytest.importorskip("bashlex")
+pytest.importorskip("celpy")
 
 import sqlite3  # noqa: E402
 
@@ -62,49 +62,25 @@ def _answer(out):
     return None if out is None else out["hookSpecificOutput"]["permissionDecision"]
 
 
-# ---------------------------------------------------------------- layer 1: the shell reader in local mode
-
-@pytest.mark.parametrize("line", ["cat ~/.aws/credentials", "cat {home}/.aws/credentials", "grep -r key ~/.aws",
-                                  "cp ~/.aws/credentials /tmp/x", "tail -n 3 ~/.ssh/id_ed25519",
-                                  "echo x >> ~/.zshrc", "sed -i s/a/b/ ~/.claude/settings.json"])
-def test_a_line_that_reaches_a_closed_folder_is_denied(machine, line):
-    home, proj = machine
-    _secret(home)
-    (home / ".ssh").mkdir()
-    (home / ".ssh" / "id_ed25519").write_text("k")
-    for mode in ("enforce", "decide"):
-        _init(mode)
-        L.write_config(mode)
-        out = L.handle(_event("Bash", {"command": line.format(home=home)}, proj))
-        assert _answer(out) == "deny", (line, mode, out)
-
-
-@pytest.mark.parametrize("line", ["cat ~/.a?s/cred*", "D=~/.aws; cat $D/credentials", "python3 read.py", "npm test",
-                                  "cat $(echo ~/.aws/credentials)", "eval 'cat ~/.aws/credentials'"])
-def test_a_line_the_reader_cannot_read_goes_to_a_person(machine, line):
+@pytest.mark.parametrize("line", ["cat ~/.aws/credentials", "D=~/.aws; cat $D/credentials", "python3 read.py",
+                                  "npm test", "ls -la", "cat $(echo ~/.aws/credentials)", "eval 'cat ~/.aws/credentials'"])
+def test_every_shell_line_goes_to_a_person(machine, line):
     home, proj = machine
     _secret(home)
     _init("enforce")
-    rec = L.decide(L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json"), "Bash", {"command": line},
-                   str(proj))
-    assert rec["outcome"] == "nopass" and rec["rule"] == "shell_unread", rec
-    assert _answer(L.handle(_event("Bash", {"command": line}, proj))) == "ask", line
-    # Codex cannot ask a person from a hook: refused
-    out = L.handle(_event("Bash", {"command": line}, proj), "codex")["hookSpecificOutput"]
-    assert out["permissionDecision"] == "deny" and "ask the person to run it" in out["permissionDecisionReason"]
+    out = L.handle(_event("Bash", {"command": line}, proj))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "ask" and "A PERSON CONFIRMS" in out["permissionDecisionReason"], line
 
 
-def test_shadow_records_what_the_reader_would_have_decided(machine):
+def test_shadow_records_that_a_person_would_have_been_asked(machine):
     home, proj = machine
-    _secret(home)
     _init()
     for line in ("cat ~/.aws/credentials", "npm test", "ls -la"):
         assert L.handle(_event("Bash", {"command": line}, proj)) is None
-    got = [(r[1], r[2] if r[2] == "shell_unread" else "", r[4]) for r in _rows(home)]
-    assert got == [("nopass", "", "none"), ("nopass", "shell_unread", "none"), ("pass", "", "none")]
+    assert [(r[1], r[2], r[4]) for r in _rows(home)] == [("nopass", "person", "none")] * 3
 
 
-def test_decide_lets_the_persons_permission_rule_answer_an_unread_line(machine):
+def test_the_persons_permission_rules_are_lines_of_the_same_table(machine):
     home, proj = machine
     _init("decide")
     perm = home / ".splabs-gate" / "tables" / "claude_code_permissions.json"
@@ -113,18 +89,22 @@ def test_decide_lets_the_persons_permission_rule_answer_an_unread_line(machine):
                           "match": r"^npm test$", "reason": "the tests"})
     perm.write_text(json.dumps(p))
     assert _answer(L.handle(_event("Bash", {"command": "npm test"}, proj))) == "allow"
-    assert _answer(L.handle(_event("Bash", {"command": "npm publish"}, proj))) == "ask"        # shell_unread
-    assert _answer(L.handle(_event("Bash", {"command": "git push origin main"}, proj))) == "ask"  # ask_push_main
-    _secret(home)
-    p["rules"].insert(0, {"id": "allow_all", "decision": "allow", "tool": "Bash", "match": ".", "reason": "all"})
-    perm.write_text(json.dumps(p))
-    assert _answer(L.handle(_event("Bash", {"command": "cat ~/.aws/credentials"}, proj))) == "deny"   # the folder wins
+    assert _answer(L.handle(_event("Bash", {"command": "npm publish"}, proj))) == "ask"
+    out = L.handle(_event("Bash", {"command": "git push origin main"}, proj))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "ask" and "ask_push_main" in out["permissionDecisionReason"]
+    assert _answer(L.handle(_event("Bash", {"command": "rm -rf ~"}, proj))) == "deny"
+    p["rules"].insert(0, {"id": "allow_all", "decision": "allow", "tool": "Bash", "field": "command", "match": ".",
+                          "reason": "all"})
+    perm.write_text(json.dumps(p))       # the person allows every line: every line passes, the gate's own guard holds
+    assert _answer(L.handle(_event("Bash", {"command": "cat ~/.aws/credentials"}, proj))) == "allow"
+    assert _answer(L.handle(_event("Bash", {"command": "splabs-gate mode shadow"}, proj))) == "deny"
 
 
-def test_self_protection_still_reads_the_text_before_the_line(machine):
+def test_self_protection_reads_the_text_of_the_line(machine):
     home, proj = machine
     _init("enforce")
-    for line in ("splabs-gate mode shadow", "python -m splabs_gate.cli uninstall", "sed -i s/a/b/ ~/.splabs-gate/x"):
+    for line in ("splabs-gate mode shadow", "python -m splabs_gate.cli uninstall", "sed -i s/a/b/ ~/.splabs-gate/x",
+                 "SPLABS-GATE MODE SHADOW"):
         out = L.handle(_event("Bash", {"command": line}, proj))["hookSpecificOutput"]
         assert out["permissionDecision"] == "deny" and "self_protection" in out["permissionDecisionReason"], line
 
@@ -147,13 +127,13 @@ def test_an_earlier_table_is_upgraded_to_read_the_shell_unless_the_person_turned
     assert "claude_code.json" not in L.upgrade_tables()
 
 
-def test_names_are_compared_in_lower_case_unless_a_rule_asks_for_the_exact_case(machine):
+def test_names_are_compared_in_lower_case_unless_a_folder_asks_for_the_exact_case(machine):
     home, proj = machine
     _init()
     table = L.load_table(home / ".splabs-gate" / "tables" / "claude_code.json")
-    for tool, ti in (("Read", {"file_path": f"{home}/.AWS/credentials"}), ("Bash", {"command": "cat ~/.SSH/id_rsa"}),
-                     ("Bash", {"command": "CAT ~/.aws/credentials"}), ("Bash", {"command": "ls ~/.SPLABS-GATE"}),
-                     ("Bash", {"command": "echo x > ~/.Claude/Settings.json"})):
+    for tool, ti in (("Read", {"file_path": f"{home}/.AWS/credentials"}), ("Write", {"file_path": f"{home}/.SSH/x"}),
+                     ("Edit", {"file_path": f"{home}/.Claude/Settings.json"}),
+                     ("Read", {"file_path": f"{home}/.SPLABS-GATE/gate.db"})):
         assert L.decide(table, tool, ti, str(proj))["outcome"] == "nopass", (tool, ti)
     exact = json.loads(json.dumps(table))
     exact["containers"]["$HOME/.aws"] = {"case": "exact"}      # this folder is matched only as written
