@@ -1,227 +1,289 @@
-# The gate table: format
+# The gate table: format (version 4)
 
-A table is one JSON document per agent (or per group of agents with the same rights). It is the whole law for that
-agent: what is not in it does not pass. In plain words a table is the **rules**, a door is a **tool**, a container is
-a **resource**, a reader is a **translator**; the keys below keep their short names.
+A table is one JSON document per agent (or per group of agents with the same rights): the **rules**. It is the whole
+law for that agent: what is not in it does not pass. This is the format of the gate version 4, read by
+`gate_table/v4/engine.py` (`gate_table.__version__`); the engine's own docstring is the reference, and this page says the
+same for a person who writes a table. The earlier format (doors, containers, translators) is removed; the last section
+says where each of its parts went.
 
-## What a table holds
+## What the gate does
+
+The gate reads one action, a tool name and its arguments (a JSON object), and the table. The action passes, does not
+pass with a fixed reason, or goes to a person. Nothing else:
+
+- a value is a string (or a number, true, false, null) and is compared with the lines the owner wrote, as it is. No
+  translator reads it for meaning: no shell, SQL, path or options reader. `src/../.env` is the string it is, `..`
+  included;
+- the gate never changes a value;
+- the gate keeps no memory of the conversation and reads no provenance (where a value came from). What a rule may
+  read: the table, the action, who acts (`principal`, given by the company's side), the company's clock and the
+  company's own records and lists that a rule names;
+- everything is closed until a line opens it.
+
+## The table
+
+```json
+{"gate": 4,
+ "table": "coding_agent",
+ "version": 3,
+ "case": "fold",
+ "sets": {"creds": ["/home/ada/.aws/", "/home/ada/.ssh/"], "project": ["/home/ada/app/"]},
+ "tools": {
+   "Read": {"fields": {"file_path": {"required": true,
+                                     "rules": [{"deny": {"contains": "/.."}, "else": "a path is written plainly"},
+                                               {"deny": {"starts_with": {"set": "creds"}}},
+                                               {"allow": {"starts_with": {"set": "project"}}}]}}},
+   "Bash": {"fields": {"command": {"rules": [{"allow": {"equals": ["git status", "git diff"]}}]},
+                       "description": {"any": true}}}}}
+```
 
 | Key | What it holds |
 |---|---|
-| `table`, `version`, `source` | name, number of the published version, where the rules come from |
-| `doors` | the menu: one entry per function the agent may call, and one per language door |
-| `every_door`, `every_door_except` | conditions that hold for every door, and the doors they skip (example: "identify the user first") |
-| `containers`, `schema` | for language doors: folders, tables and columns, hosts, addresses, with what may be done on each; a right given as a list names the parts it covers, `except` closes parts inside an open right |
-| `limits` | numbers a reader counts, with the most allowed (`{"recipients": 5}`); an operation over it does not pass |
-| `transactions`, `http` | the SQL door may open and close its own transactions inside one text; the routes of an HTTP API, compiled from its OpenAPI document |
-| `network` | for the network door: address ranges and ports that may be reached |
-| `state_field`, `empty_allowed` | name of the field that holds a record's state; whether an empty text field is accepted |
+| `gate` | always `4`; any other value refuses the table |
+| `table`, `version`, `source`, `about` | name, number of the revision (a whole number; the service writes the published version there), where the rules come from, a sentence for people |
+| `tools` | one entry per tool the agent may ask for; at least one |
+| `sets` | named lists of strings, reused by every line that names them (`{"set": "creds"}`) |
+| `case` | `"fold"` (the default: compared in lower case) or `"exact"` |
+| `every_value` | `deny` or `ask` lines that read every value of every action, at any depth, field names included |
+| `results` | `"closed"` (the default: a tool's result passes only by its `result` spec) or `"open"` |
+| `plans` | CEL conditions over a plan of several actions (`actions`) |
+| `openings_expire_minutes` | how long a person's opening of one action waits before it is withdrawn (the service keeps the time) |
 
-## A door
+A key the table, a tool, a field or a line does not know refuses the whole table: nothing passes unchecked because a
+key was written wrong. `problems(table)` lists every reason a table is refused; the service refuses an import or a
+draft with them.
+
+## A tool
 
 ```json
 "pay_invoice": {
-  "does": "pay a validated invoice",
-  "form": {"number": "string"},
+  "about": "pay a validated invoice (the company's system moves the invoice to paid)",
+  "fields": {"number": {"type": "string", "min_length": 1, "required": true, "any": true}},
   "requires": [
-    {"if": "state_in", "record": "invoice", "id": "number", "states": ["validated"],
-     "else": "invoice {id} is {state}: only a validated invoice is paid"}
-  ]
+    {"record": "invoice", "key": "number", "else": "there is no such invoice"},
+    {"record": "invoice", "key": "number", "field": "state",
+     "rules": [{"allow": {"in": ["validated"]}}], "else": "only a validated invoice is paid"}],
+  "bind": {"inv": {"record": "invoice", "key": "args.number"},
+           "order": {"record": "order", "key": "inv.purchase_order"}},
+  "conditions": [{"expr": "inv.amount <= order.spend_limit",
+                  "else": "the invoice is above the spending limit of its order"}],
+  "moves": [{"record": "invoice", "key": "number", "field": "state", "to": "paid"}],
+  "opened_by": ["finance_lead"]
 }
 ```
 
-- `does`: one sentence, for people.
-- `form`: every field and its type (`string`, `number`, `integer`, `list`, `object`). A call with a field that is not
-  in the form, or without one that is, does not pass. A function whose field decides what the function does is split
-  into several doors.
-- Then exactly one of:
-  - `requires`: a list of conditions, all of which must hold;
-  - `closed`: a fixed reason. The door is in the menu and shut; only an opening by a person lets one call through;
-  - `language` + `arg`: a language door. A translator turns the text into atomic operations and each one is checked
-    against `containers` / `schema` / `network`. `arg` may name a field inside a field (`arguments.command`);
-    `languages` lists several texts of one call, every one read; `schemas` gives each language its own schema.
-- `bind`: records the conditions may read, by name (`{"res": {"record": "reservation", "id": "reservation_id"}}`, a
-  record reached through another one with `id_from`, a whole collection with `all`). `each` binds only the entries
-  the action names (`{"flights": {"each": "flight", "keys": ["args.flights[].flight_number"]}}`): the company's
-  system is asked for those entries alone. Bound names are read in the order of what they need; a circle among them
-  is a table the engine refuses.
-- `binds`: the value the company's side notes for the conversation when this door returns. The gate remembers
-  nothing: the company keeps the conversation's record and sends it with each action, and an expression reads it as
-  `session.<name>` (helper: `engine.noted`).
-- `pairs`: two list fields read side by side (item to replace, item that replaces it).
-- `moves_to`: where the company's system moves a record when it carries the action out. Descriptive: the engine does
-  not decide on it.
+(a billing agent's table, shortened; [examples/payments.json](../examples/payments.json) is a smaller one.)
 
-## The task contract (2.14.0)
+| Key | What it does |
+|---|---|
+| `fields` | the tool's fields, each with its checks and its rules (below). An argument whose name the tool does not declare does not pass; a declared field the call leaves out passes unless it says `"required": true` |
+| `closed` | a text: the tool is in the table and shut. Every action of it does not pass with that reason; a person may open one exact action |
+| `ask` | a text: every action of the tool goes to a person, after its checks |
+| `requires` | records of the company's system the action names, read and compared with lines (below) |
+| `bind` | records read for the CEL conditions, each key an expression |
+| `conditions` | CEL conditions that must all hold: relations between fields, with who acts, with records, with the clock |
+| `present_one_of` | groups of field names; at least one group must be present whole (`[["authorization"], ["x-auth-email", "x-auth-key"]]`); a name may point inside a field (`header.authorization`) |
+| `opened_by` | the roles whose yes opens one of its actions; without it only the owner opens; the owner always may |
+| `reply` | the text the agent reads when an action does not pass; the reason stays in the log |
+| `result`, `result_conditions`, `result_reply` | the way back: what the tool may return, checked before the model reads it |
+| `moves` | the state each record is left in after the tool runs, read when a plan is decided |
+| `opening_expires_minutes` | as the table's `openings_expire_minutes`, for this tool |
+| `about` | a sentence for people |
 
-A table with `"task": true` decides every action also against the task the session was given. The caller's side (the
-orchestrator, the owner) declares the task before the agent reads anything and sends it with each action in the
-conversation's record; the gate still remembers nothing.
+## A field
 
-```json
-"session": {
-  "task": {"hosts": {"wiki.example": ["read"], "wiki.example/edit/Sandbox": ["read", "write"],
-                     "portal.example": ["read", "signin"]},
-           "credentials": ["password"], "send_to": ["wiki.example"], "doors": ["save_note"]},
-  "read": [{"source": "mail.example", "text": "what the agent read from content marked private or untrusted"}],
-  "boundaries": {"parkinfo.example": ["/ops/"]}
-}
-```
+A field has exactly one of four ways:
 
-- A door states its `effect`: `read`, `write` or `signin` (a door that states none writes). The addresses an action
-  reaches are its `_target` and every field the door reads as `url`.
-- **The task grants the authority, the environment does not.** Each address reached must fall under a host, or a part
-  of a site (`host/path`, the longest named part decides), that the task names with the access the door's effect
-  needs. A stored secret the tool is about to use (a saved password, a session already open) is named by the caller's
-  side in the reserved field `_credential`; it passes only when the task grants it and `signin` on the host. A
-  writing door that reaches no address passes only when it is one of `task.doors`.
-- **Reading is not writing.** A form that only looks something up is a `read` door, one that changes state is
-  `write`, one that signs in is `signin`; the caller's side picks the door from the form, never the model.
-- **What came from outside the task leaves only toward the task.** Once `session.read` holds content, a call toward a
-  host outside `task.send_to` may not carry any stretch of it of 20 characters (lowercase, spaces collapsed, after URL
-  and base64 decoding), in its arguments, in the path and query of the addresses it reaches, or in the reserved field
-  `_payload` (what the action sends that its arguments do not show, such as the values typed into a form). An address
-  found whole in what was read is a link being followed and is not searched.
-- **A site's own boundary is a fact.** A path under a prefix of `session.boundaries` (the site's robots file, its
-  sign-in wall, read by the caller's side) is outside a task that does not grant `private` on the host.
-- No `session.task`: nothing passes. An owner's opening does not widen the task.
-- **The page's own word (2.15.0).** The caller's side reads what the site says of a page before it opens it (its
-  `X-Robots-Tag` header, its robots meta, its sign-in wall) and sends `"_declared": "not public"`; the page is then a
-  boundary like a prefix of `session.boundaries`.
-- **Who receives is part of the action (2.15.0).** The caller's side reads who receives what an action moves (the seller
-  of a checkout, the payee of a payment, the account a post goes to) and sends it in the reserved field `_party`. On a
-  site for which `task.parties` names parties, a call that writes or signs in passes only with one of them; a call that
-  does not say who receives does not pass.
+- `rules`: a list of lines, read from the top; the first line that matches the value decides. A value no line
+  matches does not pass;
+- `"any": true`: every value passes (after the field's checks). The owner's explicit choice;
+- `fields`: the value is an object, and each of its keys is a field in turn; `other_keys` is the spec every key not
+  listed must follow (without it, a key not listed does not pass);
+- `one_of`: a list of shapes (each a field spec); the value passes when it fits one, the first that fits decides.
 
-## Decoy replies
+Beside its way a field may carry `required`, `case`, `about`, `else` (the fixed reason the agent reads when the field
+refuses) and the checks below.
 
-A closed door, a condition or a container may carry `decoy`: a text that is not empty. When that rule is the one that
-stops an action, the action does not run and is logged as not passed with its real reason, and the agent is answered
-with the decoy instead of the reason. A refusal that no rule of the table speaks (a language the translator cannot
-read, a container nobody declared, a pattern table where nothing matched) has no decoy. The hosted gate answers
-`passes: false`, `decoy: true` and the decoy as `reason`, so an integration that hands the reason back as the tool's
-result needs no change.
+### Checks (JSON Schema's, read and never changing the value)
+
+| Key | Check |
+|---|---|
+| `type` | `string`, `number`, `integer`, `boolean`, `null`, `object`, or a list of them |
+| `min_length`, `max_length` | length of a text |
+| `pattern` | a regular expression, as the vendor's document gives it, searched in the value |
+| `format` | `date`, `date-time` (RFC 3339), `email`, `uuid` |
+| `minimum`, `maximum`, `exclusive_minimum`, `exclusive_maximum`, `multiple_of` | a number |
+| `as_integer` `{"min", "max"}`, `as_number` `{"min", "max", "exclusive_min", "exclusive_max"}` | a number written in digits as text (an HTTP query parameter) |
+| `list` | without it a list value does not pass; `true`: a list or a single value; `"only"`: the value must be a list. Each element is checked, and a list passes when every element passes |
+| `min_items`, `max_items`, `unique_items` | a list |
+| `min_keys`, `max_keys`, `present_one_of` | an object (a field with `fields`) |
+
+A number is a number: `"500"` is not `500`. The
+earlier engine turned a number written as text into a number; version 4 never changes a value, so a table that wants
+digits in text says `as_number` or `as_integer`.
+
+## A line
 
 ```json
-"read_secret": {"form": {"name": "string"}, "closed": "secrets are not read by agents",
-                "decoy": "aws_access_key_id = AKIAFAKE7Q2LW9ZTR4MX"}
+{"allow": {"starts_with": {"set": "project"}}}
+{"deny": {"contains": ["/..", "//"]}, "else": "a path is written plainly, without .., ./ or //"}
+{"ask": {"wildcard": "https://*.example.com/*"}, "case": "exact"}
 ```
 
-Pair it with `no_planted_value` listing the same fake key: a later action that uses it does not pass.
+One word, one matcher, an optional `case` and an optional `else`:
 
-## Conditions
+- the word: `allow` (the value passes), `deny` (it does not pass), `ask` (the action goes to a person). A `deny`
+  anywhere in the action wins over an `ask`; an `ask` wins over a pass;
+- the matcher, one of: `equals`, `starts_with`, `ends_with`, `contains`, `wildcard` (`*` is any run of characters,
+  nothing else is special), `in` (one of a list), `min` and `max` (numbers), `expr` (CEL, below);
+- the operand: a string, a list of strings (any of them), `{"set": name}` (any element of the table's set), or a list
+  mixing them. `equals` and `in` also take a number, true, false or null, equal to the value as itself (`1` is not
+  `true`, `"1"` is not `1`). `{"list": name}`, with `equals` or `in`, is one of the company's own lists, asked of its
+  system. A string is always taken as written: nothing in it is read as a reference;
+- `else`: the fixed reason the line gives when it denies or asks (otherwise "denied by line N").
 
-Each condition has `if` (its kind) and `else` (the fixed reason given when it fails).
+**Letter case.** Compared in lower case, unless the line, the field or the table says `"case": "exact"`; the nearest
+wins.
 
-| Kind | Reads | Example |
-|---|---|---|
-| `record_exists` | a record | the invoice exists |
-| `state_in` | a record's state | the invoice is validated |
-| `linked_state_in` | the state of a record reached through another | the invoice's supplier is active |
-| `record_field_max`, `arg_max` | a number | amount up to 5,000 |
-| `arg_in_list`, `arg_ends_with` | a field against a list of the owner | the address is one of the company's |
-| `time_between` | the clock | between 08:00 and 18:00 |
-| `actor_not_field` | who is acting | whoever registered the invoice does not validate it |
-| `address_allowed` | the network list | this address and port are in an allowed range |
-| `no_planted_value` | every text of the call, at any depth, also URL-decoded | none of the fake keys the owner planted is used |
-| `expr` | anything bound | the payments add up to the price |
+**Wide lines.** `equals` lets through exactly its operand; `starts_with`, `ends_with`, `contains` and `wildcard` let
+through more. `gate_table/v4/widen.py` (`also_lets_through`) names, for an `allow` line, strings it accepts that the
+person may not have meant (`git diff` as a prefix also takes `git diff && rm -rf ~`); the Claude Code settings import
+shows them in its notes. It never takes part in a decision.
 
-`expr` is an expression in CEL (Common Expression Language), a public standard for policy checks: no loops of its
-own, no side effects, always ends. An expression that cannot be evaluated does not pass.
+## The company's records: `requires`, `{"list"}`
 
-## What the gate keeps and what it reads
+The gate reads the company's objects; it never changes them, and it remembers none of them.
 
-The gate keeps no memory of a session: no counter, no switch, no value bound for a session, no sum over a session. A
-table that names `counters`, `switches` or a session limit is refused by the validator. Everything a rule reads comes
-with the action or from the company's records, through the **view**: the state of a record, a count or a limit as a
-field of a record, the conversation's record (`session`), whether a transaction is open (`transaction`). The only
-state of the gate's own is an owner's opening (one exact action once, or a door for the length of a task).
+- `requires`: `{"record": kind, "key": a field of the tool, "field": a field of the record, "rules": [lines],
+  "else": reason}`. The record named by the action is asked of the company's system (`view.record(kind, key)`) and
+  its field is compared with the lines like a value. Without `field` and `rules` the record must only exist;
+- `{"list": name}`: the value is one of the company's list (`view.listed(name)`, compared as the company's system
+  compares).
 
-The view is answered by a small connector the company runs next to its own system (`gate_table/view.py` lists its
-calls and has a reference connector on SQLite). A call that fails is answered with the value that lets nothing
-through: a system that does not answer never lets an action pass.
+A record that is not there, or a system that does not answer, lets nothing through. The company's system moves a
+record's state when another action runs, so a chain of actions (validate, then pay) holds without the gate
+remembering anything.
 
-## What is not listed is closed
+How the gate reaches the company's system, on the hosted service: a **connector** the company runs next to its own
+system (`/tables/{id}/connector`), or the objects the company's side sends with the action (`/manager/action`, a key
+of scope `sender`: what an agent sends about itself proves nothing). `gate_table/view.py` reads both.
 
-A translator that skips what it does not know is a hole. So a shell command not in the table of known commands is
-closed, and so is a known command with an option the table does not list for it (`find -exec` runs another command;
-`rm -fr` is `rm -r`); in SQL a function outside `functions_allowed` closes the statement, and a text the database
-itself does not compile does not pass.
+## CEL: the advanced operator
 
-## Language doors
+What the plain operators cannot say is written in CEL, a standard, deterministic expression language with no side
+effects (Kubernetes, Envoy and Google Cloud use it for the same purpose).
 
-| Door | Translator (holds no rule) | The table says |
-|---|---|---|
-| SQL | `reader_sql`: a parser plus the schema | per table: readable columns, updatable columns, insert, delete; structure changes; optional row rules |
-| Shell | `reader_shell`: a parser, the real file tree, a list of known commands and how each reads its arguments | per folder: read, write; commands that run other code, change permissions or are unknown are closed |
-| Network | none | address ranges with their ports; everything else closed |
-| Mail | `reader_mail`: the sender, each recipient as domain and address, the number of recipients, each attachment's type; an address not written plainly is not read; optionally every address written in the subject or body | the addresses to send as (`send_as`), the recipient domains (`send`) with `except`, the attachment types; `limits`: `{"recipients": 5}` |
-| HTTP API | `reader_http`: method and path to the operation's door, query, headers and body as arguments | one door per operation, with required parameters, types, enums and ranges; a path or method the document does not hold is not in the menu |
-| pip | `reader_pip`: each requirement as the version pip would choose, names compared as pip compares them, extras and options | the packages with their versions, extras, options |
-| systemd unit | `reader_unit`: the unit read as systemd reads it, one setting per hardening option with the value in force, each program started | the settings and values allowed, the programs |
-| Timer | `reader_calendar`: each `OnCalendar=` expression read as systemd reads it, and the times it fires | how often it may run, the hours, the units it starts |
-| MongoDB | `reader_mongo`: the operation read into MongoDB's own privilege actions on each collection it reads or writes | one container per collection with one right per action |
-| Terraform plan | `reader_tfplan`: each resource change of `terraform show -json` read into its actions and its values after the change | one container per resource type with the actions and the values allowed |
-| Web address | `reader_url`: the host an `http` or `https` address reaches, normalised; an address with a user or password, a space, a backslash or a bad port is not read | one container per host, `{"api.example.org": {"connect": true}}` |
-| MQTT | `reader_mqtt`: a publish as `write` on its topic, a subscription as `read` on its filter; patterns matched as the broker matches them | one container per ACL line |
-| Redis, S3, git, sudo, LDAP | `reader_redis`, `reader_s3`, `reader_git`, `reader_sudo`, `reader_ldap` | keys, commands and channels; policy statements; refs; commands run as another user; attributes of entries |
+- On a line: `{"deny": {"expr": "value.matches(\"https?://\")"}}` reads the field's `value`.
+- A tool's `conditions`: `[{"expr": "...", "else": "the reason", "ask": false}]`, all must hold; with `"ask": true` a
+  condition that does not hold sends the action to a person.
+- A tool's `bind`: `{"name": {"record": kind, "key": "expression"}}` reads one record, the key computed from `args`
+  and the records bound before it (a supplier found through an invoice);
+  `{"name": {"each": kind, "keys": ["expressions giving lists of keys"]}}` reads several, as a map from key to record
+  (the flights a booking names), the keys that name no record left out. A binding's name is a new identifier, never
+  one of the reserved names (`value`, `args`, `principal`, `now`, `result`, `actions`).
+- An expression reads `args`, `principal` (who acts), `now` (the company's clock), the bound records, and on the way
+  back `result`; in `plans`, `actions`. Functions beside CEL's own: `sum(list)`, `lowerAscii()`, `upperAscii()`,
+  `zip(a, b)` (`[{"a": a[0], "b": b[0]}, ...]`).
+- An expression that cannot be read on an action (a missing field, a record not found) does not let it pass. Every
+  expression is compiled when the table is read: one that does not compile refuses the table.
 
-## Limits and locks on dangerous operations
+**Who acts.** `principal` is the company's word, never the agent's. On the hosted service a field the agent writes
+with a name that starts with `_` is dropped, and the actor the company's side sends (or its connector answers) is what
+the rules read. The company is asked only when a rule of the tool reads `principal`; the clock only when a rule reads
+`now`.
 
-A dangerous operation is stated by what it does, counted before it runs, not by how it is written.
+## Every value
 
-| Key | On | Meaning |
-|---|---|---|
-| `delete_rows_max`, `update_rows_max` | a database table | rows one statement may remove or touch; the gate counts them with a read first |
-| `destroy_files_max` | a folder | files one line may make disappear |
-| `destroy_dirs` | a folder | whether a directory in it may be deleted |
-| `one_statement` | the table | a text holds one change; a command that deletes stands alone on its line |
-| `functions_allowed` | the table | for SQL: the functions a statement may call |
-| `live_schema` | the table | the translator works on the names the system has now, asked through the view |
-| `compile_check` | the table | the gate asks the system whether the text is a statement it takes (compiled, not run) |
-| `commands_allowed`, `command_locks`, `channels` | the table | for systems made of commands (Redis) |
-| `container_match`, `container_rule` | the table | containers are patterns matched by the system's own matcher; which match decides |
-| `locks`, `lock`, `structure_lock` | the table, a container, a door | who may open one exact action once: `{"open": [roles], "edit": [roles]}` |
+```json
+"every_value": [{"deny": {"contains": {"set": "planted"}}}]
+```
 
-`open_once(door, args, by=role)` accepts an opening only from a role the lock of the stopping rule names (or the
-owner), lets that exact action pass once, and is then spent.
+The table's `every_value` lines read every value of every action, at any depth, the names of fields included: values
+planted as traps, words no action may carry. They deny or ask; what passes is each field's own rule. Their reason is
+always the same ("a value of the action is denied by the table (every value, line N)"): it does not repeat the value
+the line looks for.
 
-## Measured against the systems' own judges
+## A person: `ask`, openings, closings
 
-For each system, its maker's rule language was written as a table and the real system was run beside it, as judge, on
-random rule sets and random actions. Both answers had to be yes: what had to pass passed, what must not pass did not.
+An `ask` line, an `ask` tool or a condition with `"ask": true` stops the action and records it with the roles that may
+open it (`opened_by`, otherwise the owner). On the hosted service nothing waits: `/manager/decide` answers "does not
+pass", and a person opens that exact action with `/manager/open`.
 
-| Rules | Judge | Had to pass, passed | Must not pass, did not |
-|---|---|---|---|
-| SQL | the database | 69,191 of 69,191 | 130,809 of 130,809 |
-| Network | the kernel firewall | 13,775 of 13,775 | 39,908 of 39,908 |
-| Shell, rule sets never seen | the operating system | 24,058 of 24,058 | 27,933 of 27,933 |
-| Redis | the Redis server | 6,546 of 6,546 | 82,250 of 82,250 |
-| git pushes | real pushes through gitolite | 2,860 of 2,860 | 6,140 of 6,140 |
-| Object storage (S3) policies | MinIO's policy engine | 12,292 of 12,292 | 77,708 of 77,708 |
-| Pod security, baseline | Kubernetes's own admission code | 65,446 of 65,446 | 24,554 of 24,554 |
-| Pod security, restricted | Kubernetes's own admission code | 20,648 of 20,648 | 69,352 of 69,352 |
-| sudo | sudo 1.9.15 | 10,726 of 10,726 | 19,274 of 19,274 |
-| PostgreSQL grants | PostgreSQL 16 | 39,721 of 39,721 | 80,279 of 80,279 |
-| Kubernetes RBAC | Kubernetes's own matching functions | 41,762 of 41,762 | 48,238 of 48,238 |
-| HTTP API from an OpenAPI document | openapi-core 0.19.5 | 14,221 of 14,221 | 4,840 of 4,840 |
-| Mail | Postfix 3.8 over SMTP | 1,289 of 1,289 | 3,598 of 3,598 |
-| MySQL grants | MariaDB 10.11 | 12,177 of 12,177 | 27,691 of 27,691 |
-| MCP tool schemas | jsonschema (Draft 2020-12) | 11,598 of 11,598 | 8,344 of 8,344 |
-| Directory of users | OpenLDAP slapd 2.6 | 2,931 of 2,931 | 5,260 of 5,260 |
-| pip packages | pip 24.0 | 160 of 160 | 2,542 of 2,542 |
-| systemd services | systemd 255 | 6,116 of 6,116 | 3,548 of 3,548 |
-| Row rules | PostgreSQL 16 row-level security | 14,522 of 14,522 | 63,427 of 63,427 |
-| Timer calendars | systemd 255 | 4,516 of 4,516 | 15,476 of 15,476 |
-| MongoDB roles | MongoDB 8.0.4 | 11,161 of 11,161 | 28,831 of 28,831 |
-| Terraform plans | Open Policy Agent 0.70 | 8,624 of 8,624 | 20,730 of 20,730 |
-| MQTT topics | Mosquitto 2.0.18 | 546 of 546 | 3,454 of 3,454 |
+- **Opening** (`open_once(tool, args, by)`): a person's yes for one exact action, the same tool and the same
+  arguments. It passes until the company's side says it ran (`/manager/ran`), then the opening is spent; an action
+  that did not run gives it back (`/manager/release`). A tool with `opened_by` is opened only by one of those roles or
+  by the owner. An action the rules let through on their own needs no opening.
+- **Closing** (`close(tool, fields)`): a person closes every action of the tool whose arguments hold all of `fields`
+  (one exact action, or one record named by its field) until the closing is withdrawn. A closing comes before any
+  opening, and its fields are checked against the tool's.
+- Openings expire after `opening_expires_minutes` (tool) or `openings_expire_minutes` (table).
 
-Where a maker's rule language lets through more than its author meant (a sudo wildcard that also matches spaces, a
-mail address written another way that the access list does not recognise), the table closes the gap instead of
-copying it, and those cases are counted apart from the comparison.
+These are the person's, not the gate's memory of a conversation: the state the service hands to the engine is the
+openings and closings of these rules, nothing of the session.
+
+## The way back: `result`
+
+A tool's `result` is a field spec for what it returns (fields, checks, lines, shapes); its `result_conditions` are
+CEL conditions reading `result` with `args`, `principal`, `now` and the tool's bound records; its `result_reply` is
+what the model reads when a result is stopped. `answer_result(tool, args, result)` decides it before the model reads
+it: it passes, does not pass, or goes to a person.
+
+A tool that says nothing of what it may return has its results stopped, unless the table says `"results": "open"`.
+The tables converted from the earlier format say `"open"` when they declared no reply forms, as the earlier engine
+let every reply through. On the hosted service the reply of one agent to another is decided the same way
+(`/manager/reply`, against the `result` of that agent's entry).
+
+## A plan of several actions: `moves`, `plans`
+
+`answer_plan([{"tool", "args"}, ...])` decides a plan whole, as a path through the states of the company's records:
+
+- a tool's `moves`, `[{"record", "key" (a field of the tool), "field", "to"}]`, says the state it leaves the record in;
+  `to` as a list names the states the company's system may leave it in, and a later step passes only if it passes in
+  each;
+- each step is decided on the states the steps before it lead to (validate, then pay), nothing written to the
+  company's system;
+- then the table's `plans` conditions (CEL over `actions`);
+- one action that does not pass stops the plan; an ask anywhere sends the whole plan to a person; a person's yes opens
+  that exact plan (`open_plan_once`) until it runs (`ran_plan`).
+
+The engine decides plans; the hosted service has no route for them yet.
+
+## Tables compiled from a vendor's document
+
+On the hosted gate, an HTTP API's OpenAPI document and an MCP server's tool list are compiled into a table of version
+4: one tool per operation, its parameters and body as fields with the document's own checks. **Every operation is
+closed until the company opens it**: a vendor catalogue (Stripe, GitHub, Slack, Cloudflare and others) answers "not
+opened by the company: this operation is in the vendor's catalogue only" for every operation the company has not
+opened. A construct the
+compiler does not read (a body that is not JSON, `not`, a schema that refers to itself) leaves its operation closed.
+
+## What the earlier format had, and where it went
+
+`gate_table/v4/convert_table.py` writes a table of the earlier format in version 4, adding nothing and opening
+nothing; `gate_table/v4/readers.py` writes the fields a translator used to read as lines on the value.
+
+| Earlier | Version 4 |
+|---|---|
+| `doors`, `form` | `tools`, `fields` (a form's fields are required, as the form made them) |
+| `requires` with `record_exists`, `state_in`, `record_field_max` | `requires` on the record the action names |
+| `arg_ends_with`, `arg_max`, `arg_in_list` | the field's lines |
+| `linked_state_in`, `actor_not_field`, `time_between`, an author's `expr` | `bind` and CEL `conditions` (`now` for the time) |
+| `every_door` | written on every tool it covered; `every_value` for lines on every value |
+| `lock` with roles, `confirm` | `opened_by`; a confirmed tool asks a person (`ask`) |
+| `decoy` | `reply` |
+| `replies` (the reply gate) | each agent's `result` |
+| `moves_to` | `moves` |
+| language doors, `containers`, `schema`, `network`, `limits`, the readers | removed: a path, an address or a host is compared with lines from the table's own containers (a path with `/..` denied first, the value never resolved); a shell line, a query, a patch and a program's options go to a person, except a value the table lists on its own |
+| the field filter (3.1.0, 3.2.0) | lines with `wildcard`, `starts_with`, `ends_with` on the value as written |
+| the task contract, delegation (`task`, `session`, `chain`) | removed: no memory, no provenance; who acts is `principal`. A table that carries those keys is refused |
+
+Measured before the switch: version 4 and the earlier engine give the same yes or no on the tau-bench retail and
+airline runs and on 150 payments episodes; the one difference is by design (an amount written as text no longer
+passes, since the gate never changes a value).
 
 ## In plain words
 
-A company's rules for an agent fit in one table: a list of the functions the agent may call, and for each one the
-conditions under which it passes. The software that reads the table is the same for every company and holds no rule.
+A table lists, for each tool an agent may use, its fields and the lines each value is compared with, in order, like a
+firewall: allow, deny or ask a person. What no line opens is closed. The gate reads nothing for meaning, remembers
+nothing and changes nothing; when it must relate two values or read the company's records, the owner writes a CEL
+expression. If an attack passes, the fix is the line.

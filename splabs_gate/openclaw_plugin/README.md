@@ -5,6 +5,15 @@ a table of rules and answers in one of two ways: the call passes, or it does not
 reason. Nothing probabilistic decides: the same call under the same rules always gets the same answer. Every
 decision goes on the gate's tape, where the console shows the count.
 
+## The engine
+
+The gate is version 4 (`gate_table.v4`): it reads the tool's name, its fields and their values, and compares each value
+with the lines of the table (equals, starts with, ends with, contains, a pattern with `*`, a number range, a named
+list), in order, allow, deny or ask a person; what no line opens is closed. It reads no shell line, path or patch for
+meaning, keeps no memory and never changes a value. A line that asks sends the call to a person: in remote mode the
+gate answers "does not pass" and a person opens that exact call in the console; in local mode the plugin turns it into
+an OpenClaw approval request.
+
 ## Install
 
 From a checkout (until the package is published):
@@ -59,8 +68,10 @@ local mode:
 In local mode nothing leaves the machine. Each call is decided by
 `python -m splabs_gate.local hook --agent openclaw`, with the tables and the mode in `~/.splabs-gate`:
 
-- the starter table above, plus the machine's folders: `read`, `write` and `edit` by their `path`, `apply_patch` file
-  by file, and `exec` with `elevated` closed;
+- the starter table above, plus the machine's folders: `read`, `write` and `edit` by their `path`, compared as written
+  with lines from the folders (most specific first, a path with `/..` refused, the path never resolved); `exec` with
+  `elevated` closed, and every other shell line and a patch sent to a person, unless one of the person's permission
+  rules names it;
 - a call that does not pass is blocked in `enforce` and `decide`;
 - a permission rule's `ask` becomes an approval request for the owner;
 - if the decider cannot run, the call is blocked when `~/.splabs-gate/config.toml` says `enforce` or `decide`, and
@@ -88,20 +99,22 @@ mode. It:
 
 - closes `gateway` and `plugins`: the agent cannot change the gateway's configuration or install, disable or remove
   plugins (this one included);
-- refuses `exec` with `elevated: true` (a command outside the sandbox is the owner's);
+- refuses `exec` with `elevated: true` (a command outside the sandbox is the owner's), and sends every other `exec`
+  to a person: the gate does not read a shell line;
+- sends `apply_patch`, `code_execution` and `terminal` to a person: a patch, code to run and a terminal are read by a
+  person, not by the gate;
 - lets `web_fetch` and `browser` open only `http://` and `https://` addresses;
-- records every other built-in tool.
+- lets every other built-in tool through, with its arguments as they are.
 
 A tool the table does not name does not pass. Plugin and MCP tools are not in the starter table: in `shadow` mode they
-show on the tape as calls that would not pass, which is the list of doors to add. Rules about what matters to a
+show on the tape as calls that would not pass, which is the list of tools to add. Rules about what matters to a
 business (who a message may go to, which sites the agent may reach, which amounts it may move) are written in the
 console for that business.
 
 ## Limits of this version
 
-- In remote mode the gate runs on the server, so it does not read local file paths or shell commands against the
-  agent's own disk. The starter table records `exec`, `read` and `write`; OpenClaw's sandbox and exec approvals
-  still apply to them. Local mode reads the paths on the machine.
+- In remote mode the starter table lets `read` and `write` through with any path and sends `exec` to a person;
+  OpenClaw's sandbox and exec approvals still apply. Local mode compares the paths with the machine's folders.
 - OpenClaw's documentation does not name the path field of `read`, `write` and `edit`; local mode reads `path`, then
   `file_path`.
 - OpenClaw gives each `before_tool_call` handler the original parameters. If another plugin rewrites the parameters,

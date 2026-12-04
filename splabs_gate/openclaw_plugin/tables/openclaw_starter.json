@@ -1,248 +1,437 @@
 {
+ "gate": 4,
+ "results": "open",
+ "source": "openclaw_starter_source.json written for the gate version 4: a shell command, a patch, code to run and the terminal go to a person",
  "table": "openclaw_starter",
- "version": 1,
- "source": "OpenClaw built-in tools (docs.openclaw.ai/tools, 2026-12-01); a starting point to run in shadow mode and extend in the console",
- "doors": {
+ "tools": {
   "agents_list": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "agents_wait": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "apply_patch": {
-   "form": {
-    "arguments": "object"
+   "ask": "a patch: a person reads it, the gate does not",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "ask_user": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "automations": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "browser": {
-   "does": "operate the browser",
-   "form": {
-    "arguments": "object"
-   },
-   "requires": [
+   "about": "operate the browser",
+   "conditions": [
     {
-     "if": "expr",
-     "expr": "!(\"url\" in args.arguments) || (args.arguments.url.startsWith(\"https://\") || args.arguments.url.startsWith(\"http://\"))",
-     "else": "the browser opens only http:// and https:// addresses"
+     "else": "the browser opens only http:// and https:// addresses",
+     "expr": "!(\"url\" in args.arguments) || (args.arguments.url.startsWith(\"https://\") || args.arguments.url.startsWith(\"http://\"))"
     }
-   ]
+   ],
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
   },
   "code_execution": {
-   "form": {
-    "arguments": "object"
+   "ask": "code to run: a person reads it, the gate does not",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "create_goal": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "cron": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "dispatch_action": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "edit": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "exec": {
-   "does": "a shell command, recorded; the agent's sandbox and exec approvals fence it",
-   "form": {
-    "arguments": "object"
-   },
-   "requires": [
+   "about": "a shell line or a patch: it goes to a person, the gate keeps no sandbox",
+   "conditions": [
     {
-     "if": "expr",
-     "expr": "!(\"elevated\" in args.arguments) || args.arguments.elevated != true",
-     "else": "a command outside the sandbox (elevated) is run by the owner, not the agent"
+     "else": "a command outside the sandbox (elevated) is run by the owner, not the agent",
+     "expr": "!(\"elevated\" in args.arguments) || args.arguments.elevated != true"
     }
-   ]
+   ],
+   "fields": {
+    "arguments": {
+     "fields": {
+      "command": {
+       "about": "read by a person: the gate does not read a shell value",
+       "rules": [
+        {
+         "ask": {
+          "wildcard": "*"
+         }
+        }
+       ]
+      }
+     },
+     "other_keys": {
+      "any": true,
+      "list": true
+     },
+     "required": true,
+     "type": "object"
+    }
+   }
   },
   "gateway": {
-   "form": {
-    "arguments": "object"
-   },
-   "closed": "the gateway's configuration is changed by the owner, not the agent"
+   "closed": "the gateway's configuration is changed by the owner, not the agent",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
   },
   "get_goal": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "image_generate": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "message": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "music_generate": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "nodes": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "plugins": {
-   "form": {
-    "arguments": "object"
-   },
-   "closed": "plugins are installed, enabled, disabled and removed by the owner, not the agent"
+   "closed": "plugins are installed, enabled, disabled and removed by the owner, not the agent",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
   },
   "process": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "progress_card": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "read": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "screen": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "secrets": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "session_status": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "sessions_history": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "sessions_list": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "sessions_send": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "sessions_spawn": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "subagents": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "terminal": {
-   "form": {
-    "arguments": "object"
+   "ask": "a terminal: a person decides each use",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "theme": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "tool_describe": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "tool_search": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "tts": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "update_goal": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "video_generate": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "view_image": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "wait": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "web_fetch": {
-   "does": "fetch a web page",
-   "form": {
-    "arguments": "object"
-   },
-   "requires": [
+   "about": "fetch a web page",
+   "conditions": [
     {
-     "if": "expr",
-     "expr": "\"url\" in args.arguments && (args.arguments.url.startsWith(\"https://\") || args.arguments.url.startsWith(\"http://\"))",
-     "else": "a web address starts with http:// or https://"
+     "else": "a web address starts with http:// or https://",
+     "expr": "\"url\" in args.arguments && (args.arguments.url.startsWith(\"https://\") || args.arguments.url.startsWith(\"http://\"))"
     }
-   ]
+   ],
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
   },
   "web_search": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "write": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   },
   "x_search": {
-   "form": {
-    "arguments": "object"
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
    }
   }
- }
+ },
+ "version": 1
 }

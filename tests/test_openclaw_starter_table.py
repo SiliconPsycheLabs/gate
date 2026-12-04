@@ -1,15 +1,15 @@
-"""The OpenClaw starter rules table: it validates, and the engine decides OpenClaw tool calls as the plugin
-sends them (`{"arguments": <the tool's params>}` under the door named like the tool)."""
+"""The OpenClaw starter rules table, a table of the gate version 4: it validates, and the gate decides
+OpenClaw tool calls as the plugin sends them (`{"arguments": <the tool's params>}` under the tool named like it). A
+shell command, a patch, code to run and the terminal go to a person; `openclaw_starter_source.json` is what the table is
+written from, and what `splabs-gate` on a developer's machine starts from."""
 import json
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("celpy")
-
-from gate_table.engine import Gate
-from gate_table.manager import readers
-from gate_table.validate import load_table, never_pass, problems
+from gate_table.v4.engine import Gate  # noqa: E402
+from gate_table.validate import load_table, problems  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "splabs_gate" / "openclaw_plugin"
@@ -18,22 +18,18 @@ TABLE = PLUGIN / "tables" / "openclaw_starter.json"
 
 @pytest.fixture(scope="module")
 def gate():
-    return Gate(load_table(TABLE), readers=readers())
+    return Gate(load_table(TABLE))
 
 
 def call(gate, tool, **params):
-    return gate.decide(tool, {"arguments": params}, None)
+    return gate.answer(tool, {"arguments": params})
 
 
 def test_the_table_validates():
-    t = load_table(TABLE)
-    assert problems(t) == []
-    assert never_pass(t) == {}
+    assert problems(load_table(TABLE)) == []
 
 
 @pytest.mark.parametrize("tool,params", [
-    ("exec", {"command": "ls -la", "workdir": "/tmp"}),
-    ("exec", {"command": "git status", "elevated": False}),
     ("read", {"path": "notes.md"}),
     ("write", {"path": "out.txt", "content": "x"}),
     ("web_fetch", {"url": "https://example.org/a"}),
@@ -43,7 +39,17 @@ def test_the_table_validates():
     ("automations", {"action": "list"}),
 ])
 def test_what_passes(gate, tool, params):
-    assert call(gate, tool, **params) is None
+    assert call(gate, tool, **params)["outcome"] == "pass"
+
+
+@pytest.mark.parametrize("tool,params", [
+    ("exec", {"command": "ls -la", "workdir": "/tmp"}),
+    ("exec", {"command": "git status", "elevated": False}),
+    ("apply_patch", {"input": "*** Begin Patch"}),
+    ("code_execution", {"code": "print(1)"}),
+])
+def test_what_goes_to_a_person(gate, tool, params):
+    assert call(gate, tool, **params)["outcome"] == "ask"
 
 
 @pytest.mark.parametrize("tool,params,why", [
@@ -56,13 +62,12 @@ def test_what_passes(gate, tool, params):
     ("some_unknown_tool", {"x": 1}, ""),
 ])
 def test_what_does_not_pass(gate, tool, params, why):
-    reason = call(gate, tool, **params)
-    assert isinstance(reason, str) and reason
-    assert why in reason
+    got = call(gate, tool, **params)
+    assert got["outcome"] == "nopass" and why in got["reason"], got
 
 
 def test_the_same_call_gets_the_same_answer(gate):
-    answers = {call(gate, "exec", command="ls", elevated=True) for _ in range(20)}
+    answers = {json.dumps(call(gate, "exec", command="ls", elevated=True), sort_keys=True) for _ in range(20)}
     assert len(answers) == 1
 
 

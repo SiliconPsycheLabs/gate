@@ -6,8 +6,8 @@ offline.
     <python> -m splabs_gate.local hook --agent claude-code|codex|openclaw
 
 (Claude Code and Codex run it as a PreToolUse hook; the OpenClaw plugin in local mode runs it from `before_tool_call`).
-It reads the tool call on stdin, decides it on this machine with the table engine (`gate_table`) and the agent's
-tables in `~/.splabs-gate/tables/`, writes the decision to `~/.splabs-gate/gate.db` (SQLite, WAL) and, by the mode in
+It reads the tool call on stdin, decides it on this machine with the gate version 4 (`gate_table.v4`) and the
+agent's tables in `~/.splabs-gate/tables/`, writes the decision to `~/.splabs-gate/gate.db` (SQLite, WAL) and, by the mode in
 `config.toml`, answers the agent:
 
   shadow (the default)  answers nothing: the decision is recorded, the call runs as the agent's own rules say.
@@ -16,14 +16,16 @@ tables in `~/.splabs-gate/tables/`, writes the decision to `~/.splabs-gate/gate.
                         their own terminal.
   decide                as enforce, and a call that passes gets the permission table's answer (allow, deny, ask);
                         a call no permission rule matches gets no answer.
+In enforce and decide a call the table sends to a person (a shell line, a patch) is asked to the person; Codex cannot
+ask from a hook, so there it is refused and the model reads that a person runs it.
 
 The starter tables are written for this machine: the folder the agent works in (`$PROJECT`, the call's cwd) can be
 read, written and cleaned; the home folder can be read except the places that hold credentials; the temporary folders
 can be written; the gate's own folder (`$GATE`) cannot be touched; the agents' hook settings can only be read; and a
-shell line that names them, or that switches the gate off or to shadow, does not pass. Every shell line is read by the
-shell reader against the same folders; a line it cannot read is `shell_unread` and goes to a person. A patch (`apply_patch`) is
-asked file by file. The tables are files the person edits; the tokens `$HOME`, `$PROJECT`, `$TMP` and `$GATE` in a
-folder name are replaced at each call.
+shell line that names them, or that switches the gate off or to shadow, does not pass. The gate reads no shell and keeps
+no sandbox: every other shell line, and a patch, goes to a person, unless one of the person's permission rules names
+it (those rules are lines of the same table). The tables are files the person edits, in folders and tools; at each call
+they are compiled to version 4 lines (`compiled`), with the tokens `$HOME`, `$PROJECT`, `$TMP` and `$GATE` replaced.
 
 The same call on the same table gets the same answer: the decision reads only the call and the table.
 """
@@ -169,11 +171,9 @@ def _containers() -> dict:
 
 
 def _shell_door() -> dict:
-    """The shell line is read by the shell reader (`gate_table.reader_shell`) against the same folders as the
-    file tools: a line that reaches a closed folder does not pass, whatever tool it uses. A line the reader cannot read
-    (a command it does not know, one that runs other code, a variable) does not pass either, with the rule
-    `shell_unread`: it goes to a person."""
-    return {"does": "a shell line, read against the folders; a line that names the gate's own files does not pass",
+    """A shell line goes to a person: the gate reads no shell. A line that names the gate's own files, its
+    command or an agent's hook settings does not pass (`self_protection`)."""
+    return {"does": "a shell line: it goes to a person; a line that names the gate's own files does not pass",
             "language": "shell", "arg": "command",
             "form": {"command": "string"},
             "requires": [{"if": "no_planted_value", "rule": "self_protection", "values": list(SELF_PROTECT),
@@ -181,8 +181,8 @@ def _shell_door() -> dict:
 
 
 PATCH_DOORS = {
-    "apply_patch": {"does": "a patch, read file by file: each file it adds, changes, moves or deletes is asked as "
-                            "apply_patch_file", "form": {"command": "string"}},
+    "apply_patch": {"does": "a patch: it goes to a person, the gate does not read it", "language": "shell",
+                    "arg": "command", "form": {"command": "string"}},
     "apply_patch_file": {"language": "path_write", "arg": "*", "form": {"path": "string"}},
 }
 
@@ -212,7 +212,7 @@ def starter_table(agent: str = "claude-code") -> dict:
                 "doors": doors, "containers": containers, "schema": {"cwd": "$PROJECT", "containers": sorted(containers)}}
     if agent == "openclaw":
         d = openclaw_dir()
-        base = json.loads((d / "tables" / "openclaw_starter.json").read_text(encoding="utf-8")) if d else {"doors": {}}
+        base = json.loads((d / "tables" / "openclaw_starter_source.json").read_text(encoding="utf-8")) if d else {"doors": {}}
         doors = dict(base.get("doors") or {})
         doors["exec"] = _shell_door()
         doors["exec_elevated"] = {"form": {"command": "string"},
@@ -329,44 +329,13 @@ def expand(table: dict, project: str) -> dict:
     schema["cwd"] = subs["$PROJECT"]
     schema["containers"] = sorted(containers)
     t["schema"] = schema
-    t["schemas"] = {"path_read": schema, "path_write": schema,
-                    "shell": {**schema, "devices": list(SHELL_DEVICES), "home": subs["$HOME"],
-                              "commands": table.get("shell_commands") or shell_commands()}}
     return t
-
-
-SHELL_DEVICES = ("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin")
-_SHELL_COMMANDS: dict | None = None
-
-
-def shell_commands() -> dict:
-    """The commands the shell reader knows (which arguments each reads, writes or deletes): the engine's table, or the
-    table's own `shell_commands` when the person wrote one."""
-    global _SHELL_COMMANDS
-    if _SHELL_COMMANDS is None:
-        import gate_table
-        _SHELL_COMMANDS = json.loads((Path(gate_table.__file__).resolve().parent / "tables" / "shell_commands.json")
-                                     .read_text(encoding="utf-8"))
-    return _SHELL_COMMANDS
 
 
 # ---------------------------------------------------------------- the decision
 
 PATH_OF = {"Read": "file_path", "Glob": "path", "Grep": "path", "LS": "path", "Write": "file_path",
            "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
-
-
-_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$", re.MULTILINE)
-
-
-def patch_paths(patch: str) -> list[str]:
-    """The files a patch in the `apply_patch` format (Codex, OpenClaw) adds, changes, deletes or moves to."""
-    out = []
-    for a, b in _PATCH_FILE.findall(patch or ""):
-        p = (a or b).strip()
-        if p and p not in out:
-            out.append(p)
-    return out
 
 
 def door_args(tool: str, tool_input, cwd: str, agent: str = "claude-code") -> tuple[str, dict]:
@@ -400,87 +369,92 @@ def load_table(path: Path) -> dict:
     return loads_table(path.read_text(encoding="utf-8"))
 
 
-def decide(table: dict, tool: str, tool_input, cwd: str, agent: str = "claude-code") -> dict:
-    """The record of one call: door, arguments, outcome (`pass` / `nopass`), the rule that decided, its reason. A
-    patch passes only if the patch and every file it touches pass (`apply_patch_file`, by the file's path)."""
+def decide(table: dict, tool: str, tool_input, cwd: str, agent: str = "claude-code", perms: dict | None = None) -> dict:
+    """The record of one call: door, arguments, outcome (`pass` / `nopass`, with `ask` when it goes to a person), the
+    rule that decided, its reason. `perms`: the person's permission rules, decided as lines of the same table."""
     door, args = door_args(tool, tool_input, cwd, agent)
-    return decide_door(table, door, args, cwd, agent)
+    return decide_door(table, door, args, cwd, agent, perms)
 
 
-def _win_reader(kind: str):
-    """The path reader for Windows (point 17): the engine's reader compares paths with `/`. Here a path and every
-    folder are resolved with the system's realpath, written with `/` and compared without case, as Windows compares
-    them; the folder returned is the table's own entry, so its rights are found."""
-    def norm(p: str) -> str:
-        return os.path.realpath(p).replace("\\", "/").rstrip("/").lower()
-
-    def read(args, schema):
-        p = args.get("path") if isinstance(args, dict) else args
-        if schema.get("empty_is_none") and p == "":
-            return set()
-        if not isinstance(p, str) or not p or "\x00" in p:
-            raise ValueError("a path is a non-empty string")
-        target = norm(os.path.join(schema.get("cwd", "/"), p))
-        best = None
-        for c in schema["containers"]:
-            n = norm(c)
-            if (target == n or target.startswith(n + "/")) and (best is None or len(n) > len(best[0])):
-                best = (n, c)
-        if best is None:
-            raise ValueError(f"{p} is outside every folder of the table")
-        return {(kind, best[1], "")}
-    return read
-
-
-def path_readers() -> dict:
-    """The readers of the local doors: the file tools' paths and the shell line. On Windows the agents' shell is
-    Git Bash, whose paths (`/c/Users/...`) are not the folders' form: there the shell door has no reader and every line
-    is `shell_unread`."""
-    if os.name == "nt":
-        return {"path_read": _win_reader("read"), "path_write": _win_reader("write")}
-    from gate_table.reader_path import read_path_read, read_path_write
-    readers = {"path_read": read_path_read, "path_write": read_path_write}
-    try:
-        from gate_table.reader_shell import read_shell        # needs bashlex
-        readers["shell"] = read_shell
-    except ImportError:
-        pass
-    return readers
+def _fold(v4: dict, perms: dict | None) -> None:
+    """The person's permission rules written as lines of the same table, so one engine decides: a rule that
+    refuses or asks goes first on its field, a rule that allows goes just before the line that sends the field to a
+    person (it never opens what the folders or the gate's own protection close). Its reason and id are the line's
+    fixed reason. A rule on the whole input (`*`) is not a line on a field and stays outside."""
+    lead = {}                                # the table's own denies (the gate's protection, blocked texts) stay first
+    for tool in v4["tools"].values():
+        for f in (tool.get("fields") or {}).values():
+            rules = f.get("rules") or []
+            lead[id(f)] = next((i for i, x in enumerate(rules) if "deny" not in x), len(rules))
+    for r in reversed((perms or {}).get("rules") or []):
+        field, m, u = r.get("field", "*"), r.get("match"), r.get("unless")
+        if field == "*" or r.get("decision") not in ("allow", "deny", "ask") or any('"' in (x or "") for x in (m, u)):
+            continue
+        flags = "" if r.get("case") == "exact" else "(?i)"
+        expr = " && ".join(([f'value.matches(r"{flags}{m}")'] if m else []) +
+                           ([f'!value.matches(r"{flags}{u}")'] if u else [])) or "true"
+        line = {r["decision"]: {"expr": expr}, "else": f"{r.get('reason') or 'the person rule'} ({r.get('id', '')})"}
+        for name in str(r.get("tool", "")).split("|"):
+            f = ((v4["tools"].get(name) or {}).get("fields") or {}).get(field)
+            if not f or "rules" not in f:
+                continue
+            if r["decision"] != "allow":
+                f["rules"].insert(lead.get(id(f), 0), line)
+                continue
+            at = next((i for i, x in enumerate(f["rules"]) if "ask" in x and x["ask"] == {"wildcard": "*"}), None)
+            if at is not None:
+                f["rules"].insert(at, line)
 
 
-# A shell line the reader could not read: the engine says "statement not understood" (a command it does not know, one
-# that runs other code, an expansion, a construct it does not model) or has no reader for the shell.
-UNREAD = ("statement not understood", "no reader for shell")
-
-
-def unread(rec: dict) -> bool:
-    """A refusal because the line was not read, not because it reaches a closed folder. A path outside every folder is
-    read, and refused as such."""
-    why = str(rec.get("reason", ""))
-    return rec.get("door") in SHELL_TOOL.values() and why.startswith(UNREAD) and "outside every container" not in why
-
-
-def decide_door(table: dict, door: str, args: dict, cwd: str, agent: str = "claude-code") -> dict:
-    """`decide` from the door and its arguments, as the log keeps them (used to replay past calls on a new table)."""
-    from gate_table.recorder import RecordingGate
+def compiled(table: dict, cwd: str, perms: dict | None = None) -> dict:
+    """The person's table for one call, as a table of the gate version 4: the folder tokens replaced, every
+    folder written as lines on the path (most specific first, `/..` denied), the texts the shell may not name as deny
+    lines, and the shell line and a patch sent to a person. Deterministic: the same table and folder, the same lines."""
+    from gate_table.v4.convert_table import Converter
     t = expand(table, cwd)
-    args = {k: v for k, v in args.items() if k != "paths"}    # the files of a patch are read again from the patch
-    gate = RecordingGate(t, readers=path_readers())
-    rec = gate.ask(door, args, None)
+    v4 = t if (table or {}).get("gate") == 4 else Converter(t).table()
+    _fold(v4, perms)
+    v4["version"] = int(t.get("version", 0) or 0)
+    return v4
+
+
+def decide_door(table: dict, door: str, args: dict, cwd: str, agent: str = "claude-code", perms: dict | None = None) -> dict:
+    """`decide` from the door and its arguments, as the log keeps them (used to replay past calls on a new table). An
+    answer that goes to a person (a shell line, a patch) is `nopass` with `ask` and the rule `person`."""
+    from gate_table import manager_v4
+    t = compiled(table, cwd, perms)
+    args = {k: v for k, v in args.items() if k != "paths"}
+    rec, _ = manager_v4.decide(t, {"tool": door, "args": args}, None, None)
     out = {"door": door, "args": args, "outcome": rec.get("outcome", "nopass"), "rule": rec.get("rule", ""),
            "reason": rec.get("reason", ""), "shape": rec.get("shape"), "table_name": str(t.get("table", "")),
            "table_version": int(t.get("version", 0) or 0)}
-    if out["outcome"] != "pass" and unread(out):
-        out["rule"] = "shell_unread"
-    if door == "apply_patch" and agent != "claude-code":
-        paths = patch_paths(args["command"])
-        out["args"] = {**args, "paths": paths}
-        for p in paths if out["outcome"] == "pass" else ():
-            r = gate.ask("apply_patch_file", {"path": p}, None)
-            if r.get("outcome") != "pass":
-                out.update(outcome=r.get("outcome", "nopass"), rule=r.get("rule", ""), reason=r.get("reason", ""))
-                break
+    out["rule"] = _rule_name(t, door, out)
+    if rec.get("ask"):
+        out.update(ask=True, rule=out["rule"] if out["rule"] != rec.get("rule") else "person")
     return out
+
+
+_RULE_ID = re.compile(r"\(([\w:./~$-]+)\)$")
+
+
+def _rule_name(t: dict, door: str, out: dict) -> str:
+    """The name of what decided, for the log, `tools`, `explain` and the proposals: the id a line gives at the end of
+    its reason (a folder's right, a blocked text, a person's permission rule), `menu` for a tool the table does not
+    name, `<tool>:closed`, and for a path that no line allows, a path outside every folder."""
+    why = str(out.get("reason", ""))
+    if out["outcome"] == "pass":
+        return ""
+    if why == f"the tool {door} is not in the table":
+        return "menu"
+    tdef = (t.get("tools") or {}).get(door) or {}
+    if "closed" in tdef:
+        return f"{door}:closed"
+    m = _RULE_ID.search(why)
+    if m:
+        return m.group(1)
+    if why.endswith("no line allows this value") and door in PATH_OF.values() | PATH_OF.keys() | {"read", "write", "edit", "view_image"}:
+        return "outside every folder of the table"
+    return out.get("rule", "")
 
 
 def permission(perms: dict, tool: str, tool_input) -> dict | None:
@@ -695,15 +669,13 @@ def _pre(decision: str, reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
-def unread_answer(agent: str, reason: str) -> dict:
-    """A shell line the gate could not read goes to a person. Codex cannot ask a person from a hook: there it is
+def person_answer(agent: str, reason: str) -> dict:
+    """An action the table sends to a person (a shell line, a patch). Codex cannot ask a person from a hook: there it is
     refused, and the model reads that a person runs it."""
-    why = (f"the gate cannot read which files this shell line reaches ({reason.split(': ', 1)[-1]}), so it cannot "
-           "check it against the folder rules")
     if agent == "codex":
-        return _pre("deny", f"DENIED by the gate (shell_unread): {why}. Codex cannot ask a person from a hook: ask "
+        return _pre("deny", f"DENIED by the gate (person): {reason}. Codex cannot ask a person from a hook: ask "
                             "the person to run it.")
-    return _pre("ask", f"A PERSON CONFIRMS (shell_unread): {why}")
+    return _pre("ask", f"A PERSON CONFIRMS, by the gate: {reason}")
 
 
 def handle(event: dict, agent: str = "claude-code", base: Path | None = None) -> dict | None:
@@ -727,15 +699,14 @@ def handle(event: dict, agent: str = "claude-code", base: Path | None = None) ->
     perm_path = base / "tables" / cfg["permissions"].get(agent, PERMISSIONS[agent])
     perms = json.loads(perm_path.read_text(encoding="utf-8")) if perm_path.exists() else {"rules": []}
     table, perms, layer = with_team(agent, table, perms, cwd)
-    rec = decide(table, tool, ti, cwd, agent)
+    rec = decide(table, tool, ti, cwd, agent, perms)
     perm = permission(perms, tool, ti)
 
     answer = None
-    unread_line = rec["outcome"] != "pass" and rec["rule"] == "shell_unread"
-    if mode in ("enforce", "decide") and rec["outcome"] != "pass" and not unread_line:
+    asked = bool(rec.get("ask"))
+    if mode in ("enforce", "decide") and rec["outcome"] != "pass" and not asked:
         answer = _pre("deny", f"DENIED by the gate ({rec['rule']}): {rec['reason']}")
-    elif mode == "decide" and perm is not None and (rec["outcome"] == "pass" or unread_line):
-        # a line the gate cannot read and that one of the person's permission rules names: the person's rule answers
+    elif mode == "decide" and perm is not None and rec["outcome"] == "pass":
         decision = perm["decision"]
         word = {"allow": "ALLOWED", "deny": "DENIED", "ask": "A PERSON CONFIRMS"}[decision]
         reason = f"{word} by the gate ({perm['rule']}): {perm['reason']}"
@@ -743,8 +714,8 @@ def handle(event: dict, agent: str = "claude-code", base: Path | None = None) ->
             decision, reason = "deny", reason + ". Codex cannot ask a person from a hook: ask the person to run it."
         if not (agent == "codex" and decision == "allow"):
             answer = _pre(decision, reason)
-    elif mode in ("enforce", "decide") and unread_line:
-        answer = unread_answer(agent, rec["reason"])
+    elif mode in ("enforce", "decide") and asked:
+        answer = person_answer(agent, rec["reason"])
 
     record({"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "agent": agent,
             "session": str(event.get("session_id") or "")[:120], "cwd": cwd, "tool": tool, "door": rec["door"],

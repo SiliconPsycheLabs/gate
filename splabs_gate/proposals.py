@@ -277,7 +277,10 @@ def apply_ops(agent: str, table: dict, perms: dict, ops: list, layer: str = "own
 def _validate(table: dict) -> None:
     from gate_table.validate import loads_table, problems
     loads_table(json.dumps(table))                    # a key written twice is refused
-    found = problems(table)
+    try:                                              # the table the gate reads: the person's folders and tools as lines
+        found = problems(L.compiled(table, L.user_home()))
+    except (ValueError, KeyError, TypeError) as e:
+        found = [f"the table cannot be written as lines: {e}"]
     if found:
         raise ProposalError("the table would not be valid: " + "; ".join(found[:5]))
 
@@ -491,7 +494,7 @@ def _entry(rule: str, tool: str) -> tuple[str, str]:
     if rule.endswith(":closed"):
         name = rule.rsplit(":", 1)[0]
         return (f"the tool {name} is closed", f"op open_tool with tool {name}")
-    m = re.match(r"^[^:]+:(read|write|delete):(.+)$", rule)
+    m = re.match(r"^(?:[^:/]+:)?(read|write|delete):(.+)$", rule)
     if m:
         return (f"{m.group(1)} is closed on the folder {m.group(2)}",
                 f"op folder with path {m.group(2)} and {m.group(1)}: true (the gate's own folders are not loosened)")
