@@ -72,7 +72,8 @@ operators cannot say is written as a CEL expression, a standard, deterministic l
   `[{"a": a[0], "b": b[0]}, ...]`. An expression that cannot be read on an action (a
   missing field, a record not found) does not let it pass;
 - the table's `every_value` lines (deny or ask) read every value of every action, at any depth, names of fields
-  included: values planted as traps, words no action may carry.
+  included: values planted as traps, words no action may carry; on the way back they read every result too, a tool
+  whose results the table leaves open included (a decoy key in a listing stops it before the model reads it).
 Every expression is compiled when the table is read: one that does not compile refuses the table.
 
 A tool's `opened_by` names the roles whose yes opens one of its actions (`open_once(tool, args, by=role)`; the owner
@@ -563,12 +564,17 @@ class Gate:
             return _no(f"the tool {tool} is not in the table")
         self._args, self._tdef = args if isinstance(args, dict) else {}, tdef
         reply = tdef.get("result_reply") or f"the result of {tool} was stopped by the gate"
-        if "result" not in tdef:
-            if self.t.get("results") == "open":
-                return {"outcome": "pass", "reason": ""}
-            return {**_no(f"{tool}: the table does not say what this tool may return"), "reply": reply}
         case = self.t.get("case", "fold")
         asks = []
+        if "result" not in tdef:
+            if self.t.get("results") == "open":
+                # an open result still meets the table's `every_value` lines: a planted value (a decoy key, a decoy
+                # path) stops the result before the model reads it, as it stops an action on the way out
+                why = self._every({"result": result}, f"{tool}, result", case, asks)
+                if why:
+                    return {**_no(why), "reply": reply}
+                return {"outcome": "ask", "reason": asks[0], "reply": reply} if asks else {"outcome": "pass", "reason": ""}
+            return {**_no(f"{tool}: the table does not say what this tool may return"), "reply": reply}
         why = self._every({"result": result}, f"{tool}, result", case, asks) or \
             self._value(result, tdef["result"], f"{tool}.result", tdef["result"].get("case", case), asks)
         if why and "else" in tdef["result"]:
