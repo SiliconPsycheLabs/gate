@@ -112,9 +112,9 @@ from __future__ import annotations
 
 OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in", "min", "max", "expr")
 TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "about", "every_value", "results", "plans",
-              "openings_expire_minutes"}
+              "openings_expire_minutes", "watch"}
 TOOL_KEYS = {"fields", "requires", "present_one_of", "ask", "closed", "about", "bind", "conditions", "opened_by", "reply",
-             "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes"}
+             "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo"}
 RESERVED = {"value", "args", "principal", "now", "result", "actions"}       # the names an expression reads besides the bound records
 REQUIRE_KEYS = {"record", "key", "field", "rules", "case", "about", "else"}
 WORDS = ("allow", "deny", "ask")
@@ -146,6 +146,7 @@ def problems(table) -> list[str]:
     for tname, tool in (table.get("tools") or {}).items() if isinstance(table.get("tools"), dict) else ():
         if isinstance(tool, dict) and "opening_expires_minutes" in tool and not minutes(tool["opening_expires_minutes"]):
             out.append(f'{tname}: "opening_expires_minutes" is a whole number of minutes above 0')
+    cats = _watch_problems(table, out)
     for k in set(table) - TABLE_KEYS:                   # a key written wrong is refused, never ignored
         out.append(f'the table: "{k}" is not a key of a table ({", ".join(sorted(TABLE_KEYS))})')
     if table.get("case", "fold") not in ("fold", "exact"):
@@ -244,7 +245,111 @@ def problems(table) -> list[str]:
                            f'or the list of states the company\'s system may leave it in)}}')
         if "result_reply" in tool and (not isinstance(tool["result_reply"], str) or not tool["result_reply"].strip()):
             out.append(f'{tname}: "result_reply" is the text the model reads when a result is stopped, not empty')
+        if "watch" in tool:
+            _watch_names(tool["watch"], tname, cats, out)
+        if "undo" in tool:
+            _undo_problems(tool["undo"], tname, tools, fields, out)
+    for at, names in _line_watches(table):
+        _watch_names(names, at, cats, out)
     return out
+
+
+# ── watched categories and the way back (4.1.0) ────────────────────────────────────────────────────────────
+# `watch` labels actions for the record, never for a decision: the table names its categories once
+# ({"offensive_security": "scans and exploits run by the pentest agents"}), a tool or a line names the ones it
+# belongs to, and every action of that tool, or whose value a line with `watch` matched, carries those labels in the
+# answer. The labels come from the rules alone, so the same action always carries the same ones; the outcome does not
+# depend on them. `undo` names the action that puts back what a tool did ({"tool": ..., "args": {field: {"from":
+# field of the action} or {"value": a value}}}): a person may open that exact inverse action once; the gate runs
+# nothing itself.
+WATCH_NAME = __import__("re").compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def _watch_problems(table, out):
+    w = table.get("watch")
+    if w is None:
+        return set()
+    if not isinstance(w, dict) or not w or not all(isinstance(k, str) and WATCH_NAME.match(k) and isinstance(v, str)
+                                                    and v.strip() for k, v in w.items()):
+        out.append('the table: "watch" names each category watched (lower case, digits, _) with a sentence for people')
+        return set()
+    return set(w)
+
+
+def _watch_names(names, at, cats, out):
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        out.append(f'{at}: "watch" is a list of the table\'s watched categories')
+        return
+    for n in names:
+        if n not in cats:
+            out.append(f'{at}: "{n}" is not a category of the table\'s "watch"')
+
+
+def _line_watches(table):
+    """Every line of the table that carries `watch`, with where it stands."""
+    found = []
+
+    def lines(ls, at):
+        for i, line in enumerate(ls if isinstance(ls, list) else [], 1):
+            if isinstance(line, dict) and "watch" in line:
+                found.append((f"{at}, line {i}", line["watch"]))
+
+    def fields(fs, at):
+        for name, f in (fs.items() if isinstance(fs, dict) else ()):
+            if not isinstance(f, dict):
+                continue
+            lines(f.get("rules"), f"{at}.{name}")
+            fields(f.get("fields"), f"{at}.{name}")
+            if isinstance(f.get("other_keys"), dict):
+                fields({"*": f["other_keys"]}, f"{at}.{name}")
+            for j, o in enumerate(f.get("one_of") or [] if isinstance(f.get("one_of"), list) else [], 1):
+                fields({f"one_of {j}": o}, f"{at}.{name}")
+    lines(table.get("every_value"), "every value")
+    for tname, tool in ((table.get("tools") or {}).items() if isinstance(table.get("tools"), dict) else ()):
+        if isinstance(tool, dict):
+            fields(tool.get("fields"), tname)
+            for i, r in enumerate(tool.get("requires") or [] if isinstance(tool.get("requires"), list) else [], 1):
+                if isinstance(r, dict):
+                    lines(r.get("rules"), f"{tname}, requires {i}")
+    return found
+
+
+def _undo_problems(u, tname, tools, fields, out):
+    at = f"{tname}, undo"
+    if not isinstance(u, dict) or set(u) - {"tool", "args", "about"} or not isinstance(u.get("tool"), str) \
+            or not isinstance(u.get("args", {}), dict):
+        out.append(f'{at}: the way back is {{"tool": a tool of the table, "args": {{field: {{"from": a field of this tool}} '
+                   f'or {{"value": a value}}}}}}')
+        return
+    if u["tool"] not in tools:
+        out.append(f"{at}: the tool {u['tool']} is not in the table")
+    for k, v in u.get("args", {}).items():
+        if not (isinstance(v, dict) and len(v) == 1 and ("from" in v and isinstance(v["from"], str) or "value" in v)):
+            out.append(f'{at}, {k}: an argument is {{"from": a field of {tname}}} or {{"value": a value}}')
+        elif "from" in v and v["from"].split(".")[0] not in fields:
+            out.append(f"{at}, {k}: {v['from']} is not a field of {tname}")
+    if "about" in u and (not isinstance(u["about"], str) or not u["about"].strip()):
+        out.append(f'{at}: "about" is a sentence for people')
+
+
+def undo_action(table, tool, args):
+    """The action that puts back what `tool` did with `args`, as the table's `undo` writes it: (tool, args), or None
+    when the tool declares no way back or the action lacks a field the way back reads."""
+    u = (((table or {}).get("tools") or {}).get(tool) or {}).get("undo")
+    if not isinstance(u, dict) or not isinstance(args, dict):
+        return None
+    out = {}
+    for k, v in (u.get("args") or {}).items():
+        if "value" in v:
+            out[k] = v["value"]
+            continue
+        x = args
+        for part in v["from"].split("."):
+            if not isinstance(x, dict) or part not in x:
+                return None
+            x = x[part]
+        out[k] = x
+    return u["tool"], out
 
 
 def _conditions(conds, where, out):
@@ -372,8 +477,8 @@ def _line(line, at, sets, out):
     if not isinstance(line, dict) or len([k for k in line if k in WORDS]) != 1:
         out.append(f'{at}: a line is {{"allow": ...}}, {{"deny": ...}} or {{"ask": ...}}')
         return
-    if line.get("case", "fold") not in ("fold", "exact") or set(line) - {*WORDS, "case", "else"}:
-        out.append(f'{at}: a line holds "allow", "deny" or "ask", and "case" and "else"')
+    if line.get("case", "fold") not in ("fold", "exact") or set(line) - {*WORDS, "case", "else", "watch"}:
+        out.append(f'{at}: a line holds "allow", "deny" or "ask", and "case", "else" and "watch"')
     if "else" in line and (not isinstance(line["else"], str) or not line["else"].strip()):
         out.append(f'{at}: "else" is the fixed reason the line gives, a text')
     m = line[_word(line)]
@@ -479,6 +584,7 @@ class Gate:
         self.t = table
         self.sets = table.get("sets") or {}
         self.opened, self.closings, self._view = [], [], None
+        self._watch = set()                             # watched categories of the last answer (4.1.0)
 
     def decide(self, tool, args, view=None, principal=None):
         """None when the action passes; otherwise the fixed reason (an `ask` goes to a person)."""
@@ -493,7 +599,19 @@ class Gate:
 
     def answer(self, tool, args, view=None, principal=None):
         """{"outcome": "pass" | "nopass" | "ask", "reason": the fixed reason, empty when it passes}. `principal` is who
-        acts (an object the caller gives with the action), read by expressions as `principal`."""
+        acts (an object the caller gives with the action), read by expressions as `principal`. With `watch` in the
+        table, the answer also names the watched categories the action belongs to (`watch`, sorted): the tool's own,
+        and those of every line that matched one of its values. They never change the outcome."""
+        self._watch = set()
+        got = self._answer(tool, args, view, principal)
+        tdef = self.t["tools"].get(tool)
+        if isinstance(tdef, dict) and tdef.get("watch"):
+            self._watch.update(tdef["watch"])
+        if self._watch:
+            got = {**got, "watch": sorted(self._watch)}
+        return got
+
+    def _answer(self, tool, args, view=None, principal=None):
         import json
         self._view, self._principal, self._act, self._tdef, self._result = view, principal, None, None, _NONE
         tdef = self.t["tools"].get(tool)
@@ -671,6 +789,7 @@ class Gate:
             for i, line in enumerate(lines, 1):
                 word = _word(line)
                 if self.matches(line[word], t, line.get("case", case)):
+                    self._watch.update(line.get("watch") or [])
                     if word == "deny":
                         return f"{tool}: a value of the action is denied by the table (every value, line {i})"
                     asks.append(f"{tool}: a person confirms (every value, line {i})")
@@ -919,6 +1038,7 @@ class Gate:
             except _Unread:
                 return f"{at}: line {i} cannot be read on this value"
             if hit:
+                self._watch.update(line.get("watch") or [])
                 if word == "ask":
                     asks.append(f"{at}: {line['else']}" if line.get("else") else f"{at}: a person confirms (line {i})")
                 if word == "deny":

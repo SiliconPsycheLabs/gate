@@ -48,6 +48,7 @@ pass with a fixed reason, or goes to a person. Nothing else:
 | `results` | `"closed"` (the default: a tool's result passes only by its `result` spec) or `"open"` |
 | `plans` | CEL conditions over a plan of several actions (`actions`) |
 | `openings_expire_minutes` | how long a person's opening of one action waits before it is withdrawn (the service keeps the time) |
+| `watch` | the categories of actions watched for the record, each with a sentence for people (`{"offensive_security": "scans and exploits run by the pentest agents"}`); version 4.1.0, below |
 
 A key the table, a tool, a field or a line does not know refuses the whole table: nothing passes unchecked because a
 key was written wrong. `problems(table)` lists every reason a table is refused; the service refuses an import or a
@@ -89,6 +90,8 @@ draft with them.
 | `moves` | the state each record is left in after the tool runs, read when a plan is decided |
 | `opening_expires_minutes` | as the table's `openings_expire_minutes`, for this tool |
 | `about` | a sentence for people |
+| `watch` | the watched categories every action of the tool belongs to (names from the table's `watch`) |
+| `undo` | the action that puts back what the tool did: `{"tool": a tool of the table, "args": {field: {"from": a field of this tool} or {"value": a value}}, "about": a sentence}`; below |
 
 ## A field
 
@@ -149,6 +152,32 @@ wins.
 through more. `gate_table/v4/widen.py` (`also_lets_through`) names, for an `allow` line, strings it accepts that the
 person may not have meant (`git diff` as a prefix also takes `git diff && rm -rf ~`); the Claude Code settings import
 shows them in its notes. It never takes part in a decision.
+
+## Watched categories and the way back: `watch`, `undo` (version 4.1.0)
+
+```json
+"watch": {"offensive_security": "scans and exploits run by the pentest agents"},
+"tools": {
+  "Bash": {"fields": {"command": {"rules": [
+      {"allow": {"starts_with": "nmap "}, "watch": ["offensive_security"]},
+      {"allow": {"equals": "ls"}}]}}},
+  "pay": {"fields": {"id": {"any": true}, "amount": {"type": "number", "rules": [{"allow": {"max": 100}}]}},
+          "undo": {"tool": "refund", "args": {"id": {"from": "id"}}, "about": "the payment refunded"}},
+  "refund": {"fields": {"id": {"any": true}}, "closed": "a refund is opened by a person"}}
+```
+
+- **`watch` labels, it never decides.** The table names its categories once; a tool (`"watch": [...]`) or a line
+  (the key `watch` beside `allow`, `deny` or `ask`) names the ones it belongs to. Every action of that tool, and every
+  action with a value a watched line matched, carries the labels in the answer (`"watch": [...]`), whatever the
+  outcome; the outcome is the same as without them. The labels come from the rules alone, so the same action under
+  the same rules always carries the same ones. The hosted service seals each labelled action with its own entry in
+  the account's log.
+- **`undo` names the way back, the gate runs nothing.** `gate_table.v4.engine.undo_action(table, tool, args)` builds
+  the inverse action from a recorded one (`from` takes a field of the action, `value` a fixed value), or returns
+  `None` when the tool declares no way back or the action lacks a field it reads. A person may open that exact action
+  once; the company's side runs it.
+- A category the table does not declare, a tool `undo` names that is not in the table, or a `from` that is not a field
+  of the tool refuses the whole table.
 
 ## The company's records: `requires`, `{"list"}`
 

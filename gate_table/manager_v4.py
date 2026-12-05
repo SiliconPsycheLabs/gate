@@ -97,6 +97,8 @@ def _record(table, tool, args, got, state, rule=""):
            "reads": {"before": {}}, "kind": "function", "operation": "", "container": "", "shape": shape,
            "shape_key": shape_key(shape), "form": f"{tool}({', '.join(shape['fields'])})", "text": text[:2000],
            "engine": "v4"}
+    if got.get("watch"):                         # the watched categories the rules gave the action (4.1.0)
+        rec["watch"] = list(got["watch"])
     if got["outcome"] == "ask":
         roles = ((table.get("tools") or {}).get(tool) or {}).get("opened_by")
         rec["lock"] = ", ".join(roles) if roles else "person"
