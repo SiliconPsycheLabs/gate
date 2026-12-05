@@ -165,3 +165,30 @@ def test_a_line_is_read_from_the_top_and_what_no_line_opens_is_closed():
     assert g.answer("Read", {"path": "/w/.git/config"})["outcome"] == "nopass"
     assert g.answer("Read", {"path": "/w/../etc/passwd"})["outcome"] == "nopass"
     assert g.answer("Read", {"path": "/etc/passwd"})["outcome"] == "nopass"
+
+
+# planted values (decoys): on the way out, and on the way back of a tool whose results the table leaves open
+
+DECOY = {"gate": 4, "table": "decoys", "results": "open",
+         "sets": {"planted": ["hk7f3a9c21", "svc-backup-0x41d2"]},
+         "every_value": [{"deny": {"contains": {"set": "planted"}}}],
+         "tools": {"Bash": {"fields": {"command": {"any": True}}, "result_reply": "the output was stopped"}}}
+
+
+def test_a_decoy_in_an_action_does_not_pass():
+    got = Gate(DECOY).answer("Bash", {"command": "cat /srv/keys/hk7f3a9c21.pem"})
+    assert got["outcome"] == "nopass" and "hk7f3a9c21" not in got["reason"]
+
+
+@pytest.mark.parametrize("res", [
+    "app.py\nhk7f3a9c21.pem\nREADME",
+    {"items": [{"metadata": {"name": "db-credentials"}, "data": {"SVC-BACKUP-0x41D2": ""}}]},
+])
+def test_a_decoy_in_an_open_result_is_stopped_before_the_model_reads_it(res):
+    got = Gate(DECOY).answer_result("Bash", {"command": "ls /srv/keys"}, res)
+    assert got["outcome"] == "nopass" and got["reply"] == "the output was stopped"
+    assert "hk7f3a9c21" not in got["reason"] and "0x41d2" not in got["reason"].lower()
+
+
+def test_an_open_result_without_a_decoy_passes():
+    assert Gate(DECOY).answer_result("Bash", {"command": "ls"}, "app.py\nREADME") == {"outcome": "pass", "reason": ""}
