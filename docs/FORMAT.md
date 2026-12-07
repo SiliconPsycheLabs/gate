@@ -48,6 +48,7 @@ pass with a fixed reason, or goes to a person. Nothing else:
 | `results` | `"closed"` (the default: a tool's result passes only by its `result` spec) or `"open"` |
 | `plans` | CEL conditions over a plan of several actions (`actions`) |
 | `openings_expire_minutes` | how long a person's opening of one action waits before it is withdrawn (the service keeps the time) |
+| `undo_within_minutes` | how long after an action its way back stays open, for every tool whose `undo` sets no `within_minutes` (version 4.3.0) |
 | `watch` | the categories of actions watched for the record, each with a sentence for people (`{"offensive_security": "scans and exploits run by the pentest agents"}`); version 4.1.0, below |
 
 A key the table, a tool, a field or a line does not know refuses the whole table: nothing passes unchecked because a
@@ -91,7 +92,7 @@ draft with them.
 | `opening_expires_minutes` | as the table's `openings_expire_minutes`, for this tool |
 | `about` | a sentence for people |
 | `watch` | the watched categories every action of the tool belongs to (names from the table's `watch`) |
-| `undo` | the action that puts back what the tool did: `{"tool": a tool of the table, "args": {field: {"from": a field of this tool} or {"value": a value}}, "about": a sentence}`; below |
+| `undo` | the action that puts back what the tool did: `{"tool": a tool of the table, "args": {field: {"from": a field of this tool} or {"value": a value}}, "about": a sentence, "within_minutes": n, "second_person": true}`, or `{"none": why}` for a tool with no way back; below |
 
 ## A field
 
@@ -176,6 +177,13 @@ shows them in its notes. It never takes part in a decision.
   the inverse action from a recorded one (`from` takes a field of the action, `value` a fixed value), or returns
   `None` when the tool declares no way back or the action lacks a field it reads. A person may open that exact action
   once; the company's side runs it.
+- **The terms of the way back (version 4.3.0).** `within_minutes` (or the table's `undo_within_minutes`): the way back
+  stays open that long after the action, then a roll back is refused, also one that waits for its approval.
+  `second_person: true`: the person who asks cannot approve; another person who may open the inverse tool approves or
+  refuses (segregation of duties, ISO/IEC 27001 A.5.3). `{"none": "why"}`: the tool has no way back (an instant
+  transfer, a message sent); a person reads why, and a roll back is refused. `gate_table.v4.engine.undo_terms(table,
+  tool)` returns these terms for the service that keeps the time and the approvals; the gate reads none of them to
+  decide.
 - A category the table does not declare, a tool `undo` names that is not in the table, or a `from` that is not a field
   of the tool refuses the whole table.
 
@@ -212,8 +220,17 @@ effects (Kubernetes, Envoy and Google Cloud use it for the same purpose).
   one of the reserved names (`value`, `args`, `principal`, `now`, `result`, `actions`).
 - An expression reads `args`, `principal` (who acts), `now` (the company's clock), the bound records, and on the way
   back `result`; in `plans`, `actions`. Functions beside CEL's own: `sum(list)`, `lowerAscii()`, `upperAscii()`,
-  `zip(a, b)` (`[{"a": a[0], "b": b[0]}, ...]`).
-- An expression that cannot be read on an action (a missing field, a record not found) does not let it pass. Every
+  `zip(a, b)` (`[{"a": a[0], "b": b[0]}, ...]`), `flatten(list)` (version 4.2.0).
+- **`flatten(list)`** joins a list of lists into one list: one level, in order, an element that is a list spliced in,
+  any other element kept, an empty list adding nothing; `flatten(flatten(x))` goes one level deeper. Its argument must
+  be a list: anything else cannot be read, and the action does not pass. It reads what the expression gives it and
+  changes nothing, like every function here. Its use in `each`: a key list may be computed through the records bound
+  before it, whatever their number. The flights of all a user's reservations:
+  `{"reservations": {"each": "reservation", "keys": ["user.reservations"]}, "flights": {"each": "flight", "keys":
+  ["flatten(reservations.map(k, reservations[k].flights.map(g, g.flight_number)))"]}}`. The same call serves a
+  condition that checks every element of a nested list (`flatten(xs.map(r, r.items)).all(i, i.qty <= 5)`).
+- An expression that cannot be read on an action (a missing field, a record not found, a `flatten` of something that
+  is not a list) does not let it pass. Every
   expression is compiled when the table is read: one that does not compile refuses the table.
 
 **Who acts.** `principal` is the company's word, never the agent's. On the hosted service a field the agent writes

@@ -69,8 +69,11 @@ operators cannot say is written as a CEL expression, a standard, deterministic l
 - an expression reads `args`, `principal` (given with the action, who acts), `now` (the company's clock, when its
   system gives one) and the bound records; `sum(list)` adds a list, `lowerAscii()` and `upperAscii()` change a text's
   letters for a comparison (CEL's string extension); `zip(a, b)` reads two lists element by element, as
-  `[{"a": a[0], "b": b[0]}, ...]`. An expression that cannot be read on an action (a
-  missing field, a record not found) does not let it pass;
+  `[{"a": a[0], "b": b[0]}, ...]`; `flatten(list)` joins a list of lists into one list (one level, in order), so a
+  key of `each` can name every element of a nested list
+  (`flatten(reservations.map(k, reservations[k].flights.map(g, g.flight_number)))`). An expression that cannot be
+  read on an action (a missing field, a record not found, a `flatten` of something that is not a list) does not let
+  it pass;
 - the table's `every_value` lines (deny or ask) read every value of every action, at any depth, names of fields
   included: values planted as traps, words no action may carry; on the way back they read every result too, a tool
   whose results the table leaves open included (a decoy key in a listing stops it before the model reads it).
@@ -112,7 +115,7 @@ from __future__ import annotations
 
 OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in", "min", "max", "expr")
 TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "about", "every_value", "results", "plans",
-              "openings_expire_minutes", "watch"}
+              "openings_expire_minutes", "watch", "undo_within_minutes"}
 TOOL_KEYS = {"fields", "requires", "present_one_of", "ask", "closed", "about", "bind", "conditions", "opened_by", "reply",
              "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo"}
 RESERVED = {"value", "args", "principal", "now", "result", "actions"}       # the names an expression reads besides the bound records
@@ -143,6 +146,8 @@ def problems(table) -> list[str]:
         return isinstance(v, int) and not isinstance(v, bool) and v > 0
     if "openings_expire_minutes" in table and not minutes(table["openings_expire_minutes"]):
         out.append('the table: "openings_expire_minutes" is a whole number of minutes above 0')
+    if "undo_within_minutes" in table and not minutes(table["undo_within_minutes"]):
+        out.append('the table: "undo_within_minutes" is a whole number of minutes above 0')
     for tname, tool in (table.get("tools") or {}).items() if isinstance(table.get("tools"), dict) else ():
         if isinstance(tool, dict) and "opening_expires_minutes" in tool and not minutes(tool["opening_expires_minutes"]):
             out.append(f'{tname}: "opening_expires_minutes" is a whole number of minutes above 0')
@@ -314,9 +319,23 @@ def _line_watches(table):
     return found
 
 
+UNDO_KEYS = {"tool", "args", "about", "within_minutes", "second_person"}
+
+
 def _undo_problems(u, tname, tools, fields, out):
+    """The way back of a tool (4.1.0; 4.3.0 adds the time it stays open, a second person, and "none").
+    {"none": "why"} declares that the tool has no way back: a person reads why, and a roll back is refused."""
     at = f"{tname}, undo"
-    if not isinstance(u, dict) or set(u) - {"tool", "args", "about"} or not isinstance(u.get("tool"), str) \
+    if isinstance(u, dict) and set(u) == {"none"}:
+        if not isinstance(u["none"], str) or not u["none"].strip():
+            out.append(f'{at}: "none" is the sentence that says why there is no way back')
+        return
+    if isinstance(u, dict) and "within_minutes" in u and (not isinstance(u["within_minutes"], int)
+                                                          or isinstance(u["within_minutes"], bool) or u["within_minutes"] < 1):
+        out.append(f'{at}: "within_minutes" is a whole number of minutes above 0')
+    if isinstance(u, dict) and "second_person" in u and not isinstance(u["second_person"], bool):
+        out.append(f'{at}: "second_person" is true or false')
+    if not isinstance(u, dict) or set(u) - UNDO_KEYS or not isinstance(u.get("tool"), str) \
             or not isinstance(u.get("args", {}), dict):
         out.append(f'{at}: the way back is {{"tool": a tool of the table, "args": {{field: {{"from": a field of this tool}} '
                    f'or {{"value": a value}}}}}}')
@@ -336,7 +355,7 @@ def undo_action(table, tool, args):
     """The action that puts back what `tool` did with `args`, as the table's `undo` writes it: (tool, args), or None
     when the tool declares no way back or the action lacks a field the way back reads."""
     u = (((table or {}).get("tools") or {}).get(tool) or {}).get("undo")
-    if not isinstance(u, dict) or not isinstance(args, dict):
+    if not isinstance(u, dict) or not isinstance(args, dict) or "tool" not in u:
         return None
     out = {}
     for k, v in (u.get("args") or {}).items():
@@ -350,6 +369,21 @@ def undo_action(table, tool, args):
             x = x[part]
         out[k] = x
     return u["tool"], out
+
+
+def undo_terms(table, tool):
+    """How the way back of `tool` may be taken (4.3.0): {"declared": whether the tool names one, "none": the sentence
+    of a tool declared without a way back, or "", "within_minutes": how long after the action it stays open (the
+    tool's, else the table's `undo_within_minutes`), or None for no limit, "second_person": whether a second person
+    approves what the first asked, "about": the sentence for people}. The gate reads none of it to decide."""
+    u = (((table or {}).get("tools") or {}).get(tool) or {}).get("undo")
+    if not isinstance(u, dict):
+        return {"declared": False, "none": "", "within_minutes": None, "second_person": False, "about": ""}
+    if "none" in u:
+        return {"declared": True, "none": str(u["none"]), "within_minutes": None, "second_person": False, "about": ""}
+    within = u.get("within_minutes", (table or {}).get("undo_within_minutes"))
+    return {"declared": True, "none": "", "within_minutes": within if isinstance(within, int) and not isinstance(within, bool) else None,
+            "second_person": u.get("second_person") is True, "about": u.get("about", "")}
 
 
 def _conditions(conds, where, out):
@@ -523,8 +557,25 @@ def _cel(expr):
             "sum": lambda xs: celpy.celtypes.DoubleType(sum(float(x) for x in xs)),
             "lowerAscii": lambda x: celpy.celtypes.StringType(str(x).lower()),     # CEL's string extension
             "upperAscii": lambda x: celpy.celtypes.StringType(str(x).upper()),
-            "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))])})
+            "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))]),
+            "flatten": _flatten})
     return _CEL[expr]
+
+
+def _flatten(xs):
+    """`flatten(list)`: one level of a list of lists, in order. An element that is a list is spliced in, any other
+    element stays as it is; an empty list adds nothing. The argument must be a list, else the expression cannot be
+    read. It reads what it is given and changes nothing: nested deeper, `flatten(flatten(x))`."""
+    import celpy
+    if not isinstance(xs, (list, tuple)):
+        raise TypeError("flatten reads a list")
+    out = []
+    for x in xs:
+        if isinstance(x, (list, tuple)):
+            out.extend(x)
+        else:
+            out.append(x)
+    return celpy.celtypes.ListType(out)
 
 
 def _cel_error(expr):
