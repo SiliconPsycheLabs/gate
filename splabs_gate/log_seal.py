@@ -175,10 +175,14 @@ def verify(entries: list[dict], actions: dict | None = None, anchors: list[dict]
         if len(problems) > 50:
             break
     checked = 0
+    end = int(entries[-1]["seq"]) if entries else None
     for a in anchors or []:
         seq = int(a["seq"])
         if seq in heads and heads[seq] != a["hash"]:
             problems.append(f"anchor at entry {seq}: the chain was changed after it was signed")
+        elif end is not None and seq > end:
+            problems.append(f"anchor at entry {seq}: the chain ends at entry {end} before this signed head: "
+                            "entries were removed from its end")
         pk = (keys or {}).get(a["key_id"])
         if pk is None:
             problems.append(f"anchor at entry {seq}: unknown key {a['key_id']}")
