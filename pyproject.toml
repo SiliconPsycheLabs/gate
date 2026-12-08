@@ -32,6 +32,7 @@ dev = ["pytest>=7"]
 langchain = ["langchain-core"]
 openai-agents = ["openai-agents"]
 crewai = ["crewai"]
+claude-agent-sdk = ["claude-agent-sdk"]
 
 [tool.hatch.version]
 path = "gate_table/__init__.py"

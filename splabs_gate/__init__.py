@@ -13,8 +13,9 @@ rule (the rules are the account's tables, kept and published in the console at /
 Adapters: `splabs_gate.mcp_proxy` (any MCP client: Claude Desktop, Cursor, Windsurf, ...), `splabs_gate.openai`
 (function calling of OpenAI and of every server that speaks its API: vLLM, Ollama, ...), `splabs_gate.guard` (a
 decorator for any Python function an agent calls), `splabs_gate.langchain` (LangChain and LangGraph tools),
-`splabs_gate.openai_agents` (the OpenAI Agents SDK), `splabs_gate.crewai` (CrewAI). Each framework is imported only
-by its own adapter. For the company's side, `splabs_gate.sender` sends an action with the objects it is about
+`splabs_gate.openai_agents` (the OpenAI Agents SDK), `splabs_gate.claude_agent_sdk` (the Claude Agent SDK, through its
+`PreToolUse` hook, subagents included), `splabs_gate.crewai` (CrewAI). Each framework is imported only by its own
+adapter. For the company's side, `splabs_gate.sender` sends an action with the objects it is about
 (`POST /manager/action`) and keeps actions on the same record in order.
 """
 # The names below load on first use (PEP 562), so a program that needs one module of the package, such as the local
