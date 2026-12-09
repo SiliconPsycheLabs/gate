@@ -20,6 +20,7 @@ fences it") is named with `--shell tool.field`: the gate keeps no sandbox, so it
 other shell line.
 """
 import ipaddress
+import json
 import re
 
 PATHS = {"path_read": "read", "path_write": "write", "path_delete": "delete"}
@@ -189,9 +190,32 @@ class Readers:
             url = rf"[a-z][a-z0-9+.-]*://{host}{PORT}([/?#].*)?"
             bare = pat if version == 6 else rf"{pat}{PORT}"                  # a bare IPv6 address takes no port
             lines.append({word: {"expr": f"value.matches(r'(?i)^({url}|{bare})$')"}})
-            if exact and word == "allow":
-                lines.append({"allow": {"equals": exact}})
-        return {"rules": lines}
+        return {"rules": lines + self._ranges()}
+
+    def _ranges(self):
+        """A network, a range or a list of targets (`192.168.56.0/25`, `192.168.56.10-20`, `a,b`): each piece inside a
+        network or among the hosts the scope opens, and none reaching a network or host it closes. The pieces are read by `inNet` and `touchesNet` (4.5.0), never as a pattern."""
+        opened, closed, hosts = [], [], []
+        for k, c in self.containers.items():
+            if not isinstance(c, dict) or "target" not in c:
+                continue
+            if _net(k) is None:
+                if c["target"]:
+                    hosts.append(k.lower())
+            else:
+                (opened if c["target"] else closed).append(str(_net(k)))
+        if not opened and not hosts:
+            return []
+        form = "value.matches(r'^[0-9A-Za-z.:/,_-]+$') && (value.contains(',') || value.contains('/') || value.contains('-'))"
+        lines = []
+        if closed:
+            touch = " || ".join(f'touchesNet(x, "{n}")' for n in closed)
+            lines.append({"deny": {"expr": f"{form} && value.split(',').exists(x, {touch})"},
+                          "else": "a network, range or list of targets reaches a host the scope closes"})
+        inside = " || ".join([f"x.lowerAscii() in {json.dumps(sorted(hosts))}"] * bool(hosts)
+                             + [f'inNet(x, "{n}")' for n in opened])
+        lines.append({"allow": {"expr": f"{form} && value.split(',').all(x, {inside})"}})
+        return lines
 
     def urls(self):
         """`url`: a web address whose host is one the table opens (`{"connect": true}`), with nothing between `://` and

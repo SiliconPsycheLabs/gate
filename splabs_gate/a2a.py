@@ -1,5 +1,5 @@
-"""Agents of different owners talking over A2A (the Agent2Agent protocol), under one chain of delegations (engine
-2.16.0 and 2.17.0). Standard library only: it works on a message's `metadata` as a mapping; `a2a-sdk` is not imported.
+"""Agents of different owners talking over A2A (the Agent2Agent protocol), behind the gate version 4. Standard library
+only: it works on a message's `metadata` as a mapping; `a2a-sdk` is not imported.
 
 The sending side:
 
@@ -10,16 +10,18 @@ The sending side:
 
 The receiving side, in its AgentExecutor:
 
-    conv = incoming(context.metadata or message.metadata, caller=who_is_calling(context),   # from ITS auth, never
-                    grants=GRANTS, me="billing", task=TASKS["billing"])                   # from the message
-    d = gate.decide(conv, "pay", {...})
+    caller = who_is_calling(context)                                    # from ITS auth, never from the message
+    conv = incoming(context.metadata or message.metadata, caller=caller, grants=GRANTS, me="billing",
+                    task=TASKS["billing"])
+    d = gate.decide(conv, "pay", {...}, objects={"actor": caller})     # who acts: the caller it authenticated
 
 `caller` is who the receiving side authenticated (a token it issued, a certificate), never a name the message gives.
-`grants[caller]` is what the receiving side lets that caller ask of it; a caller it does not list is granted nothing.
-The agent called then holds its own task narrowed by that grant and by the chain the message carries. The chain the
-message carries is the sender's word: the engine only narrows with it (every link can only take authority away), so a
-forged chain can make the agent called hold less, never more; a name in it that repeats the agent called stops the
-call (work does not go back up a chain).
+The gate version 4 reads no chain and no task (its table format removed the task contract and delegation): the
+action reaches the rules with who acts and the company's records, nothing else. So the receiving side sends the authenticated caller as
+`actor` (the company's word) and writes what each caller may ask as lines on `principal.actor` in its table (or keeps
+one table per caller); a caller its table does not name gets nothing. `incoming` builds, for the receiving side's own records, the
+chain the message carries joined below that caller's grant (`grants[caller]`, nothing for a caller it does not list);
+the chain is the sender's word, and nothing of it is sent to the gate.
 """
 from __future__ import annotations
 
@@ -31,13 +33,15 @@ CHAIN = "splabs.gate/chain"
 
 
 def outgoing(conv: Conversation) -> dict:
-    """The metadata to send with an A2A message from the agent of `conv`: its chain and itself."""
+    """The metadata to send with an A2A message from the agent of `conv`: its chain and itself, for the receiving
+    side's records (its gate does not read it)."""
     return {CHAIN: conv.chain + [{"agent": conv.agent, "task": conv.task}]}
 
 
 def incoming(metadata: Optional[Mapping], caller: Optional[str], grants: Mapping[str, dict], me: str, task: dict,
              run: Optional[str] = None) -> Conversation:
-    """The record of `me`, called over A2A by `caller` (authenticated by the receiving side)."""
+    """The record of `me`, called over A2A by `caller` (authenticated by the receiving side). The chain stays in the
+    record: `ChainGate.decide` sends who acts (pass `objects={"actor": caller}`) and nothing of the chain."""
     meta = dict(metadata or {})
     sent = meta.get(CHAIN)
     sent = [dict(link) for link in sent if isinstance(link, dict)] if isinstance(sent, list) else []

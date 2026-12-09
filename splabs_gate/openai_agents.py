@@ -47,7 +47,7 @@ def gate_agent(agent, gate: Gate, on_deny: str = "message", skip: Optional[Itera
     return agent.clone(tools=tools)
 
 
-# ---- a team of agents: handoffs and agents used as tools, under one chain (engine 2.16.0 and 2.17.0) ----------------
+# ---- a team of agents: handoffs and agents used as tools, each call with the agent that makes it as who acts ---------
 
 class GateRefused(RuntimeError):
     """A handoff the gate did not let pass. The SDK has no way to refuse a handoff and stay with the same agent, so the
@@ -56,20 +56,22 @@ class GateRefused(RuntimeError):
 
 def agent_tool(helper, tool_name: str, tool_description: str, reply_form: Optional[dict] = None):
     """`helper.as_tool(...)` for a team behind the gate: `gate_team` builds the tool for each agent that uses it, so
-    the helper runs under that agent's chain and its answer passes the reply gate. `reply_form` is the form the table
-    declares for the helper's reply (`replies`)."""
+    the helper's calls are decided with the helper as who acts and its answer is checked on the way back. `reply_form`
+    is not sent: the gate checks the answer against the helper's `result` in the table (`/manager/reply`)."""
     return {"_splabs_helper": helper, "name": tool_name, "description": tool_description, "form": reply_form}
 
 
 def gate_team(agent, gate, tasks: dict, conversation=None, door: str = "handoff", on_deny: str = "message"):
-    """A copy of `agent` and of every agent it can hand work to, each with its function tools asked of the gate under
-    its own place in the chain (`splabs_gate.delegation`): the agent called holds at most what the agents above it hold.
+    """A copy of `agent` and of every agent it can hand work to, each with its function tools asked of the gate with
+    that agent as who acts (`splabs_gate.delegation`: the `actor`, read by the rules as `principal.actor`). The gate
+    version 4 reads no task and no chain: what each agent may do is written in the table on its name.
 
-    `gate` is a `ChainGate`; `tasks` maps each agent's name to its standing task, as the company declares it; the table
-    has a door `door` with `"delegates": {"agent": "agent"}`. A handoff and a call to an `agent_tool` are decided at
-    that door first (an agent the task names, never back up the chain); a refused handoff stops the run (GateRefused),
-    a refused agent tool answers with the reason. An agent tool's answer passes the reply
-    gate (`ChainGate.reply`) before its caller sees it: a JSON object in the declared form, or nothing of it."""
+    `gate` is a `ChainGate`; `tasks` maps each agent's name to its standing task, as the company declares it (kept in
+    the company's record, not sent). A handoff and a call to an `agent_tool` are decided first as the table's tool
+    `door`, with the field `agent` naming the agent called (who may hand work to whom: a condition on `principal.actor`
+    and `args.agent`); a refused handoff stops the run (GateRefused), a refused agent tool answers with the reason. An
+    agent tool's answer is checked on the way back (`ChainGate.reply`, against the helper's `result` in the table)
+    before its caller sees it: a JSON object in the declared form, or nothing of it."""
     import asyncio
 
     from agents import handoff as make_handoff

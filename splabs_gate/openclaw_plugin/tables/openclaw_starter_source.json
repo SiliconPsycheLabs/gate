@@ -1,7 +1,7 @@
 {
  "table": "openclaw_starter",
  "version": 1,
- "source": "OpenClaw built-in tools (docs.openclaw.ai/tools, 2026-12-01); a starting point to run in shadow mode and extend in the console",
+ "source": "OpenClaw built-in tools (docs.openclaw.ai/tools, 2026-12-01; the tools of OpenClaw 2026.12.5, 2026-12-08); a starting point to run in shadow mode and extend in the console. A door with `person` goes to a person; the gate version 4 table is built from this file by splabs_gate.local.openclaw_starter_v4",
  "doors": {
   "agents_list": {
    "form": {
@@ -16,7 +16,8 @@
   "apply_patch": {
    "form": {
     "arguments": "object"
-   }
+   },
+   "person": "a patch: a person reads it, the gate does not"
   },
   "ask_user": {
    "form": {
@@ -41,7 +42,34 @@
     }
    ]
   },
+  "canvas": {
+   "form": {
+    "arguments": "object"
+   }
+  },
   "code_execution": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "code to run: a person reads it, the gate does not"
+  },
+  "computer": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "the desktop driven by the agent (clicks, keys): a person decides each use"
+  },
+  "conversations_list": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "conversations_send": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "conversations_turn": {
    "form": {
     "arguments": "object"
    }
@@ -52,6 +80,36 @@
    }
   },
   "cron": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "dashboard": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "decision_evaluate": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "deep_research": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "dir_fetch": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "dir_list": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "dismiss_task": {
    "form": {
     "arguments": "object"
    }
@@ -79,6 +137,17 @@
     }
    ]
   },
+  "file_fetch": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "file_write": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "a file written on a paired machine: a person confirms the path"
+  },
   "gateway": {
    "form": {
     "arguments": "object"
@@ -90,7 +159,48 @@
     "arguments": "object"
    }
   },
+  "github_identity_status": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "github_publish": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "an issue or a pull request published on GitHub under the owner's account: a person confirms"
+  },
+  "github_read": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "github_search": {
+   "form": {
+    "arguments": "object"
+   }
+  },
   "image_generate": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "intent": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "ls": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "memory_get": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "memory_search": {
    "form": {
     "arguments": "object"
    }
@@ -100,7 +210,18 @@
     "arguments": "object"
    }
   },
+  "mobile_ui": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "a phone app driven by the agent: a person decides each use"
+  },
   "music_generate": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "node_inference": {
    "form": {
     "arguments": "object"
    }
@@ -110,11 +231,33 @@
     "arguments": "object"
    }
   },
+  "openclaw": {
+   "form": {
+    "arguments": "object"
+   },
+   "closed": "OpenClaw's own setup and configuration (config set, repair) are changed by the owner, not the agent"
+  },
+  "pdf": {
+   "form": {
+    "arguments": "object"
+   }
+  },
   "plugins": {
    "form": {
     "arguments": "object"
    },
    "closed": "plugins are installed, enabled, disabled and removed by the owner, not the agent"
+  },
+  "portal": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "a local server opened to a route outside this machine: a person confirms"
+  },
+  "presence": {
+   "form": {
+    "arguments": "object"
+   }
   },
   "process": {
    "form": {
@@ -137,11 +280,40 @@
    }
   },
   "secrets": {
+   "does": "ask the person for a secret value; the agent never lists, reads or deletes one",
+   "form": {
+    "arguments": "object"
+   },
+   "requires": [
+    {
+     "if": "expr",
+     "expr": "\"action\" in args.arguments && args.arguments.action == \"request\"",
+     "else": "the agent may only ask the person for a secret; listing entries (it shows stored values) and deleting them are the owner's"
+    },
+    {
+     "if": "expr",
+     "outcome": "ask",
+     "expr": "!(\"allowedHosts\" in args.arguments) || size(args.arguments.allowedHosts) == 0",
+     "else": "a secret that may be sent to hosts: the person confirms where it may go"
+    }
+   ]
+  },
+  "session_project": {
    "form": {
     "arguments": "object"
    }
   },
   "session_status": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "sessions": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "sessions_create": {
    "form": {
     "arguments": "object"
    }
@@ -156,6 +328,11 @@
     "arguments": "object"
    }
   },
+  "sessions_search": {
+   "form": {
+    "arguments": "object"
+   }
+  },
   "sessions_send": {
    "form": {
     "arguments": "object"
@@ -166,7 +343,49 @@
     "arguments": "object"
    }
   },
+  "sessions_yield": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "show_widget": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "skill_library": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "a skill written into the library is read by every later run: a person confirms"
+  },
+  "skill_workshop": {
+   "form": {
+    "arguments": "object"
+   },
+   "person": "a skill saved or changed is read by every later run: a person confirms"
+  },
+  "skills_read": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "skills_search": {
+   "form": {
+    "arguments": "object"
+   }
+  },
   "subagents": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "suggest_task": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "talk_voice": {
    "form": {
     "arguments": "object"
    }
@@ -174,7 +393,8 @@
   "terminal": {
    "form": {
     "arguments": "object"
-   }
+   },
+   "person": "a terminal: a person decides each use"
   },
   "theme": {
    "form": {
@@ -187,6 +407,11 @@
    }
   },
   "tool_search": {
+   "form": {
+    "arguments": "object"
+   }
+  },
+  "transcripts": {
    "form": {
     "arguments": "object"
    }

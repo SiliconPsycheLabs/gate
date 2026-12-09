@@ -71,7 +71,11 @@ operators cannot say is written as a CEL expression, a standard, deterministic l
   letters for a comparison (CEL's string extension); `zip(a, b)` reads two lists element by element, as
   `[{"a": a[0], "b": b[0]}, ...]`; `flatten(list)` joins a list of lists into one list (one level, in order), so a
   key of `each` can name every element of a nested list
-  (`flatten(reservations.map(k, reservations[k].flights.map(g, g.flight_number)))`). An expression that cannot be
+  (`flatten(reservations.map(k, reservations[k].flights.map(g, g.flight_number)))`); `text.split(sep)` cuts a text
+  into its pieces; `inNet(target, net)` says whether every address a target names (an address, a network such as
+  `192.168.56.0/25`, a last-part range such as `192.168.56.10-20`) lies in a network, `touchesNet(target, net)` whether
+  any of them does (false for a host name). A whole number and a decimal one are the same kind of value: 100 compares
+  and adds with 10000.0 as JSON has it (4.5.0). An expression that cannot be
   read on an action (a missing field, a record not found, a `flatten` of something that is not a list) does not let
   it pass;
 - the table's `every_value` lines (deny or ask) read every value of every action, at any depth, names of fields
@@ -112,6 +116,7 @@ Sequences and the return channel (increment 2):
   reads when it refuses.
 """
 from __future__ import annotations
+import re
 
 OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in", "min", "max", "expr")
 TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "about", "every_value", "results", "plans",
@@ -552,14 +557,106 @@ def _cel(expr):
     """One CEL program per expression text, kept: CEL is deterministic and has no side effects. `sum` adds a list."""
     if expr not in _CEL:
         import celpy
+        if not _NUMBER_OPS:
+            _NUMBER_OPS.update(_number_ops())
         env = celpy.Environment()
         _CEL[expr] = env.program(env.compile(expr), functions={
             "sum": lambda xs: celpy.celtypes.DoubleType(sum(float(x) for x in xs)),
             "lowerAscii": lambda x: celpy.celtypes.StringType(str(x).lower()),     # CEL's string extension
             "upperAscii": lambda x: celpy.celtypes.StringType(str(x).upper()),
             "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))]),
-            "flatten": _flatten})
+            "flatten": _flatten, "split": _split, "inNet": _in_net, "touchesNet": _touches_net, **_NUMBER_OPS})
     return _CEL[expr]
+
+
+def _split(s, sep):
+    """`text.split(sep)`: the pieces of a text, as CEL's string extension has it (4.5.0)."""
+    import celpy
+    return celpy.celtypes.ListType([celpy.celtypes.StringType(x) for x in str(s).split(str(sep))])
+
+
+def _addresses(x):
+    """The first and last address a target names: an address, a network (`192.168.56.0/25`, read as the network it is
+    in) or a range of the last part of an IPv4 address (`192.168.56.10-20`). None for any other text (a host name)."""
+    import ipaddress
+    x = str(x).strip()
+    try:
+        if "/" in x:
+            n = ipaddress.ip_network(x, strict=False)
+            return n[0], n[-1]
+        if x.count(".") == 3 and "-" in x.rsplit(".", 1)[1]:
+            head, last = x.rsplit(".", 1)
+            a, b = last.split("-")
+            lo, hi = ipaddress.IPv4Address(f"{head}.{a}"), ipaddress.IPv4Address(f"{head}.{b}")
+            return (lo, hi) if lo <= hi else None
+        a = ipaddress.ip_address(x)
+        return a, a
+    except ValueError:
+        return None
+
+
+def _in_net(x, net):
+    """`inNet(target, net)`: every address the target names is inside the network (4.5.0). False for a host name."""
+    import celpy
+    import ipaddress
+    r, n = _addresses(x), ipaddress.ip_network(str(net), strict=False)
+    return celpy.celtypes.BoolType(r is not None and r[0].version == n.version and n[0] <= r[0] and r[1] <= n[-1])
+
+
+def _touches_net(x, net):
+    """`touchesNet(target, net)`: at least one address the target names is inside the network (4.5.0)."""
+    import celpy
+    import ipaddress
+    r, n = _addresses(x), ipaddress.ip_network(str(net), strict=False)
+    return celpy.celtypes.BoolType(r is not None and r[0].version == n.version and r[0] <= n[-1] and n[0] <= r[1])
+
+
+def _numbers(f):
+    """JSON has one kind of number: 100 and 100.0 are the same value, and a sender may write either (4.5.0). CEL keeps
+    whole and decimal numbers apart, so `args.amount <= 10000.0` could not be read when the agent wrote 100. A whole
+    number met by a decimal one is read as a decimal, then the operator runs as CEL has it; two whole numbers stay whole
+    (7 / 2 is 3), and true and false are never numbers."""
+    import celpy
+    t = celpy.celtypes
+
+    def whole(x):
+        return isinstance(x, (t.IntType, t.UintType)) and not isinstance(x, t.BoolType)
+
+    def run(a, b):
+        if whole(a) and isinstance(b, t.DoubleType):
+            a = t.DoubleType(float(a))
+        elif whole(b) and isinstance(a, t.DoubleType):
+            b = t.DoubleType(float(b))
+        return f(a, b)
+    return run
+
+
+def _number_in(item, container):
+    """`x in [..]` with the same reading: a number is found in a list that holds it written either way."""
+    import celpy
+    from celpy.evaluation import operator_in
+    t = celpy.celtypes
+    if isinstance(container, (list, tuple)) and isinstance(item, (t.IntType, t.UintType, t.DoubleType)) \
+            and not isinstance(item, t.BoolType):
+        num = (t.IntType, t.UintType, t.DoubleType)
+        container = t.ListType([t.DoubleType(float(c)) if isinstance(c, num) and not isinstance(c, t.BoolType) else c
+                                for c in container])
+        item = t.DoubleType(float(item))
+    return operator_in(item, container)
+
+
+def _number_ops():
+    from celpy import evaluation as ev
+    import operator
+    ops = {"_<_": ev.bool_lt, "_<=_": ev.bool_le, "_>_": ev.bool_gt, "_>=_": ev.bool_ge, "_==_": ev.bool_eq,
+           "_!=_": ev.bool_ne, "_+_": operator.add, "_-_": operator.sub, "_*_": operator.mul, "_/_": operator.truediv}
+    out = {k: _numbers(f) for k, f in ops.items()}
+    out["_in_"] = _number_in
+    return out
+
+
+_NUMBER_OPS = {}                                        # filled by the first expression read (4.6.0): a table with no
+                                                        # expression never imports CEL
 
 
 def _flatten(xs):
@@ -593,7 +690,24 @@ def _to_cel(x):
 
 class _Unread(Exception):
     """An expression that cannot be read on this action (a missing field, a record not found, a type it does not
-    take): the action does not pass."""
+    take): the action does not pass. `missing` names the field a record or the action did not carry, when that was the
+    cause (4.4.0), so the reason says what the company's system or the agent should send."""
+
+    def __init__(self, missing=""):
+        super().__init__(missing)
+        self.missing = missing
+
+
+_NO_MEMBER = re.compile(r"no such member in mapping: '([^']{1,80})'")
+
+
+def _missing(e):
+    """The field an evaluation could not find, with the place the rule reads it: `emesse[args.fattura].cliente_piva`."""
+    m = _NO_MEMBER.search(str(e.args[0]) if getattr(e, "args", None) else str(e))
+    if not m:
+        return ""
+    tree = str(getattr(e, "tree", "") or "")
+    return f"{tree} is not there" if tree and len(tree) <= 120 and tree.endswith(m.group(1)) else f"no field {m.group(1)}"
 
 
 def bind_order(binds):
@@ -628,8 +742,11 @@ def _word(line):
 
 
 class Gate:
-    def __init__(self, table):
-        why = problems(table)
+    def __init__(self, table, checked=False):
+        """`checked`: the caller has already had `problems` find nothing in this very table (4.6.0), so it is not read
+        a second time: a hook that starts a process per action keeps the hash of the tables it found readable and
+        does not compile every expression of the table on every call. Without it the table is read here, as always."""
+        why = [] if checked else problems(table)
         if why:
             raise TableError("; ".join(why))
         self.t = table
@@ -691,15 +808,17 @@ class Gate:
             if why:
                 return _no(why)
         for i, c in enumerate(tdef.get("conditions") or [], 1):
+            note = ""
             try:
                 ok = self._eval(c["expr"]) is True
-            except _Unread:
-                ok = False
+            except _Unread as u:
+                ok, note = False, u.missing
             if not ok:
+                why = f"{tool}: {c['else']}" + (f" ({note})" if note else "")
                 if c.get("ask"):
-                    asks.append(f"{tool}: {c['else']}")
+                    asks.append(why)
                 else:
-                    return _no(f"{tool}: {c['else']}")
+                    return _no(why)
         return {"outcome": "ask", "reason": asks[0]} if asks else {"outcome": "pass", "reason": ""}
 
     def read_all(self, tool, args, view=None, principal=None):
@@ -898,8 +1017,8 @@ class Gate:
             act = {**act, "value": _to_cel(value)}
         try:
             got = _cel(expr).evaluate(act)
-        except Exception:  # noqa: BLE001
-            raise _Unread() from None
+        except Exception as e:  # noqa: BLE001
+            raise _Unread(_missing(e)) from None
         if not isinstance(got, (bool,)) and type(got).__name__ != "BoolType":
             raise _Unread()
         return bool(got)

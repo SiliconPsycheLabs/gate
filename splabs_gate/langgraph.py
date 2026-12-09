@@ -1,5 +1,5 @@
-"""LangGraph teams (a supervisor and its workers, `langgraph-supervisor`) under one chain of delegations (engine 2.16.0
-and 2.17.0). Needs `langchain-core`, `langgraph` and `langgraph-supervisor` (imported only here).
+"""LangGraph teams (a supervisor and its workers, `langgraph-supervisor`) behind the gate version 4. Needs
+`langchain-core`, `langgraph` and `langgraph-supervisor` (imported only here).
 
     from splabs_gate.delegation import ChainGate, Conversation
     from splabs_gate.langgraph import chain_tools, gated_handoff, gated_worker
@@ -8,15 +8,16 @@ and 2.17.0). Needs `langchain-core`, `langgraph` and `langgraph-supervisor` (imp
     root = Conversation("support", TASKS["support"])
     helper_conv = root.hand_down("helper", TASKS["helper"])
     helper = gated_worker(create_react_agent(model, chain_tools(helper_tools, gate, helper_conv), name="helper"),
-                          gate, helper_conv, root, form=REPLY_FORMS["helper"])
+                          gate, helper_conv, root)
     team = create_supervisor([helper], model=model, tools=chain_tools(support_tools, gate, root)
                              + [gated_handoff("helper", gate, root)]).compile()
 
-`chain_tools`: each tool is asked of the gate under the agent's place in the chain (the worker holds at most what the
-supervisor holds). `gated_handoff`: the handoff tool, decided at the table's door `door` (`"delegates": {"agent":
-"agent"}`) before control moves; a refused handoff stays with the supervisor, which reads the reason. `gated_worker`:
-the worker's last answer passes the reply gate before the supervisor sees it (in the declared form, or replaced by the
-refusal).
+`chain_tools`: each tool is asked of the gate with the agent of `conv` as who acts (`actor`, read by the rules as
+`principal.actor`); the gate reads no task and no chain, so what a worker may do is written in the table on its name
+(or in a table of its own). `gated_handoff`: the handoff, decided as the table's tool `door` with the field `agent`
+before control moves; a refused handoff stays with the supervisor, which reads the reason. `gated_worker`: the
+worker's last answer is checked on the way back (`/manager/reply`, against the worker's `result` in the table) before
+the supervisor sees it, or replaced by the refusal.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from typing import Any, Iterable, Optional
 
 
 def chain_tools(tools: Iterable, gate, conv, on_deny: str = "message") -> list:
-    """LangChain tools asked of the gate (`ChainGate`) under `conv`, the agent's record in the chain."""
+    """LangChain tools asked of the gate (`ChainGate`) with the agent of `conv` as who acts."""
     from langchain_core.tools import BaseTool, StructuredTool
 
     def one(tool):
@@ -76,7 +77,8 @@ def gated_handoff(agent_name: str, gate, conv, door: str = "handoff", **kwargs):
 
 def gated_worker(agent, gate, conv, caller, form: Optional[dict] = None):
     """`agent` (a compiled worker graph) with its last answer through the reply gate before the supervisor sees it.
-    The answer is read as JSON when it is JSON; a reply the gate refuses is replaced by the refusal."""
+    The answer is read as JSON when it is JSON; a reply the gate refuses is replaced by the refusal. `form` is not sent:
+    the gate checks the answer against the worker's `result` in the table."""
     from langchain_core.messages import AIMessage
     from langgraph.graph import START, MessagesState, StateGraph
 

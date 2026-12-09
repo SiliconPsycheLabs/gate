@@ -15,11 +15,15 @@ The table's tools are the server's tools, their arguments under `arguments` (the
 server's `tools/list`; `python -m splabs_gate.mcp_proxy --list-tools -- <server command>` prints it). Stdio framing:
 one JSON-RPC message per line.
 
-The proxy reads the server's answers to `tools/list` as they pass and sends, with each call, the digest of the
-definition of the called tool (`_definition`, see `definition_digest`). A table compiled with pins passes a call only
-when that digest is the one it was signed with, so a tool whose description or schema changed after approval is
-stopped until a person signs the table again; a table without pins ignores the field. With `--server-name N`, calls
-are decided as `N/<tool>`, for a table that holds the tools of several servers.
+The tool pin (`--pin`, gate version 4): the proxy reads the server's answers to `tools/list` as they pass and sends,
+with each call, the digest of the definition of the called tool as the field `definition`, beside `arguments` (see
+`definition_digest`). A table compiled with pins from the server's `tools/list`
+declares that field on each tool with one line, `equals` the digest the table was signed with (`pin_spec`): a tool
+whose description or schema changed after approval is stopped until a person compiles and signs the table again, and a
+call made before the proxy saw the tool listed carries no digest and does not pass. The gate remembers nothing for
+this: it compares one field of the action with one line of the table. Without `--pin` the field is not sent, since a
+version 4 table refuses an argument its tool does not declare. With `--server-name N`, calls are decided as
+`N/<tool>`, for a table that holds the tools of several servers.
 
 What the proxy cannot decide it does not send (`gated_message`): a line that is not one JSON value, or that writes a
 key twice in one object (parsers disagree on which of the two counts, so the server could run a value the gate never
@@ -37,7 +41,7 @@ import threading
 
 from .client import Gate, loads_once
 
-# The same function is in the table compiler (`mcp_table.py`); tests keep the two equal.
+# The same function is in the earlier table compiler (`mcp_table.py`); tests keep the two equal.
 DEFINITION_KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
 
 
@@ -45,6 +49,18 @@ def definition_digest(tool: dict) -> str:
     """The digest of one tool as the server declares it in `tools/list`: 32 hex characters."""
     canon = {k: tool[k] for k in DEFINITION_KEYS if k in tool}
     return hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()[:32]
+
+
+DEFINITION = "definition"      # the field a pinned table declares on each tool, beside `arguments`
+PIN_CHANGED = ("the tool's definition is not the one this table was signed with: a person compiles and signs the "
+               "table again")
+
+
+def pin_spec(tool: dict) -> dict:
+    """The field spec of version 4 that pins one tool: the digest of its definition, required, equal to the one the
+    table was signed with (a plain `equals` line, compared as written)."""
+    return {"type": "string", "required": True, "else": PIN_CHANGED,
+            "rules": [{"allow": {"equals": definition_digest(tool)}, "case": "exact"}]}
 
 
 UNREADABLE = ("the message is not sent to the server: it is not one JSON value, or it writes a key twice in one object, "
@@ -91,15 +107,25 @@ def _write(stream, lock, msg) -> None:
 
 
 class Proxy:
-    def __init__(self, gate: Gate, server_cmd: list[str], client_in=None, client_out=None, server_name: str = ""):
+    def __init__(self, gate: Gate, server_cmd: list[str], client_in=None, client_out=None, server_name: str = "",
+                 pin: bool = False):
         self.gate = gate
         self.server_name = server_name
+        self.pin = pin                      # send the digest of the called tool's definition (`definition`)
         self.definitions = {}               # tool name -> digest of its definition, from the server's last tools/list
         self.server = subprocess.Popen(server_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.cin = client_in or sys.stdin.buffer
         self.cout = client_out or sys.stdout.buffer
         self.out_lock, self.srv_lock = threading.Lock(), threading.Lock()
         self.waiting = {}                   # request id -> the decision of a call that went to the server
+
+    def call_args(self, name: str, arguments) -> dict:
+        """What the gate decides for one call: its arguments, and with the pin the digest of the tool's definition as
+        the server last listed it (none when the server has not listed it: a pinned table then refuses the call)."""
+        args = {"arguments": arguments or {}}
+        if self.pin and name in self.definitions:
+            args[DEFINITION] = self.definitions[name]
+        return args
 
     def _from_client(self) -> None:
         for line in self.cin:
@@ -113,10 +139,8 @@ class Proxy:
             if isinstance(msg, dict) and msg.get("method") == "tools/call" and "id" in msg:
                 p = msg.get("params") or {}
                 name = str(p.get("name", ""))
-                args = {"arguments": p.get("arguments") or {}}
-                if name in self.definitions:
-                    args["_definition"] = self.definitions[name]
-                d = self.gate.decide(f"{self.server_name}/{name}" if self.server_name else name, args)
+                d = self.gate.decide(f"{self.server_name}/{name}" if self.server_name else name,
+                                     self.call_args(name, p.get("arguments")))
                 if not d.passes:
                     _write(self.cout, self.out_lock, {"jsonrpc": "2.0", "id": msg["id"], "result": {
                         "content": [{"type": "text", "text": d.message()}], "isError": True}})
@@ -193,13 +217,15 @@ def main(argv=None) -> int:
     ap.add_argument("--server-name", default="", help="decide calls as <name>/<tool> (a table compiled with server=name)")
     ap.add_argument("--agent-key-env", default="", help="the variable that holds the key of a registered agent (default: "
                     "SPLABS_GATE_AGENT_KEY); with it the gate uses that agent's table, and --table may be left out")
+    ap.add_argument("--pin", action="store_true", help="send the digest of each called tool's definition as the field "
+                    "`definition`, for a table compiled with pins")
     ap.add_argument("--list-tools", action="store_true")
     a = ap.parse_args(argv[:i])
     if a.list_tools:
         print(json.dumps(list_tools(argv[i + 1:]), indent=1))
         return 0
     gate = Gate(table=a.table, session=a.session, agent=a.agent, agent_key=os.environ.get(a.agent_key_env) if a.agent_key_env else None)
-    return Proxy(gate, argv[i + 1:], server_name=a.server_name).run()
+    return Proxy(gate, argv[i + 1:], server_name=a.server_name, pin=a.pin).run()
 
 
 if __name__ == "__main__":

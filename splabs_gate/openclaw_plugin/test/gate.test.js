@@ -45,14 +45,15 @@ test("enforce: a call that does not pass is blocked with the rule's fixed reason
   const f = fake({ status: 200, data: { passes: false, rule: "plugins", reason: "plugins are changed by the owner" } });
   const g = createGate(resolveConfig({ ...base, mode: "enforce" }), { transport: f.transport });
   const out = await g.before(ev({ toolName: "plugins" }), ctx);
-  assert.deepEqual(out, { block: true, blockReason: denial("plugins", "plugins are changed by the owner") });
+  assert.deepEqual(out, { block: true, blockReason: `${denial("plugins", "plugins are changed by the owner")} [plugins command: ls]` });
 });
 
 test("enforce + ask: a call that does not pass becomes an approval request for the owner", async () => {
   const f = fake({ status: 200, data: { passes: false, rule: "r", reason: "no" } });
   const g = createGate(resolveConfig({ ...base, mode: "enforce", onDeny: "ask" }), { transport: f.transport });
   const out = await g.before(ev(), ctx);
-  assert.equal(out.requireApproval.description, denial("r", "no"));
+  // the owner reads what is asked (the tool and its key argument) above the gate's reason
+  assert.equal(out.requireApproval.description, `exec command: ls\n${denial("r", "no")}`);
   assert.deepEqual(out.requireApproval.allowedDecisions, ["allow-once", "deny"]);
   assert.equal(out.block, undefined);
 });
@@ -91,11 +92,14 @@ test("no key or no table: enforce blocks every call, shadow lets it run; nothing
   assert.equal(f.calls.length, 0);
 });
 
-test("the principal comes from the configuration, never from the model's params", async () => {
+test("no principal is sent: version 4 reads who acts from the company's side; the model's is dropped", async () => {
   const f = fake({ status: 200, data: { passes: true } });
-  const g = createGate(resolveConfig({ ...base, principal: { tenant: "acme" } }), { transport: f.transport });
+  const warned = [];
+  const logger = { warn: (m) => warned.push(m), info() {}, debug() {} };
+  const g = createGate(resolveConfig({ ...base, principal: { tenant: "acme" } }), { transport: f.transport, logger });
   await g.before(ev({ params: { command: "ls", _principal: { tenant: "evil" } } }), ctx);
-  assert.deepEqual(f.calls[0].body.args, { arguments: { command: "ls" }, _principal: { tenant: "acme" } });
+  assert.deepEqual(f.calls[0].body.args, { arguments: { command: "ls" } });
+  assert.ok(warned.some((m) => m.includes("not sent")));
 });
 
 test("after: ran for a passed call, release for one that ended in error, nothing for an unknown call", async () => {
@@ -147,7 +151,7 @@ test("the default transport talks HTTP: Bearer key, JSON body, the manager path"
   try {
     const g = createGate(resolveConfig({ ...base, url, mode: "enforce" }));
     const out = await g.before(ev({ toolName: "message", params: { action: "send", to: "x" } }), ctx);
-    assert.equal(out.blockReason, denial("message", "not to this recipient"));
+    assert.equal(out.blockReason, `${denial("message", "not to this recipient")} [message action: send]`);
     assert.equal(seen[0].url, DECIDE);
     assert.equal(seen[0].auth, "Bearer k");
     assert.equal(seen[0].body.tool, "message");

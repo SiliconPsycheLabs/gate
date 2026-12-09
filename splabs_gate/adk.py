@@ -1,20 +1,22 @@
-"""Google ADK (Agent Development Kit) teams under one chain of delegations (engine 2.16.0 and 2.17.0): one plugin for
-the whole run. Needs `google-adk` (imported only here).
+"""Google ADK (Agent Development Kit) teams behind the gate version 4: one plugin for the whole run. Needs `google-adk`
+(imported only here).
 
     from google.adk.runners import InMemoryRunner
     from splabs_gate.adk import GatePlugin
     from splabs_gate.delegation import ChainGate
 
-    plugin = GatePlugin(ChainGate(table="office"), TASKS, root="support", forms=REPLY_FORMS)
+    plugin = GatePlugin(ChainGate(table="office"), TASKS, root="support")
     runner = InMemoryRunner(agent=support, app_name="office", plugins=[plugin])
 
 An agent callback belongs to one agent; a plugin sees every tool call of every agent of the run, the agents used as
-tools included (ADK passes the plugins to their nested runs). The plugin keeps each agent's record in the chain: the
-root agent holds `TASKS[root]`; an agent reached by `transfer_to_agent` or used as a tool (`AgentTool`) holds its
-standing task narrowed by the agents above it. A transfer or an agent tool is decided at the table's door `door`
-(`"delegates": {"agent": "agent"}`) first; an agent no one handed work to holds nothing. A refused call does not run:
-the agent reads `{"error": <the gate's reason>}` as the tool's result. An agent tool's result passes the reply gate
-(`forms`: the reply forms the table declares).
+tools included (ADK passes the plugins to their nested runs). Each call is decided with the agent that makes it as who
+acts (`actor`, read by the rules as `principal.actor`); the gate reads no task and no chain. A transfer
+(`transfer_to_agent`) or an agent tool (`AgentTool`) is first decided as the table's tool `door`, with the field
+`agent` naming the agent called: who may hand work to whom is a condition on `principal.actor` and `args.agent`. On
+the plugin's side, an agent with no declared task (`TASKS`) is never handed work, and an agent no one handed work to
+has none of its calls sent. A refused call does not run: the agent reads `{"error": <the gate's reason>}` as the
+tool's result. An agent tool's result is checked on the way back (`/manager/reply`, against that agent's `result` in
+the table) before its caller reads it.
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ class GatePlugin(BasePlugin):
                  name: str = "splabs_gate"):
         super().__init__(name=name)
         self.gate, self.tasks, self.door = gate, tasks, door
-        self.forms = forms or {}
+        self.forms = forms or {}            # not sent: the gate checks a reply against the agent's `result`
         self.convs = {root: Conversation(root, tasks[root])}
         self.pending = {}
 
