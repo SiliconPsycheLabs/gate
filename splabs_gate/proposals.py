@@ -40,7 +40,9 @@ RULE_ID = re.compile(r"^[a-z0-9_]{3,60}$")
 PLANTED_MIN = 8
 PROTECTED_FOLDERS = {"$GATE"} | {f"$HOME/{s}" for s in L.AGENT_SETTINGS} | \
     {"$PROJECT/.claude/settings.json", "$PROJECT/.claude/settings.local.json", "$PROJECT/.splabs-gate"}
-PROTECTED_TOOLS = {"gateway", "plugins", "exec_elevated"} | set(L.GATE_TOOLS)
+# the agents' own configuration (OpenClaw's gateway, plugins and its `openclaw` setup tool) and the elevated shell: they
+# change what the gate is or where it runs, so neither a proposal nor `splabs-gate tools add` opens them
+PROTECTED_TOOLS = {"gateway", "plugins", "openclaw", "exec_elevated"} | set(L.GATE_TOOLS)
 
 
 class ProposalError(ValueError):

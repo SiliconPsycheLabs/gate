@@ -77,11 +77,13 @@ It then wires every agent it finds:
 |---|---|---|
 | Claude Code | a `PreToolUse` hook in `~/.claude/settings.json` | nothing |
 | Codex | the same hook in `~/.codex/hooks.json` | trust the hook in Codex's `/hooks` (Codex runs a hook only once it is trusted, and again after it changes) |
-| OpenClaw | the gate plugin, installed with `openclaw plugins install --link`, in local mode, and its entry in `~/.openclaw/openclaw.json` | restart the gateway |
+| OpenClaw (2026.12.5; Node `>=24.16 <25` or `>=26.1`) | the gate plugin, installed by copy with `openclaw plugins install --force`, in local mode, its entry in `~/.openclaw/openclaw.json` and `hooks.allowPromptModification: false` | answer OpenClaw's consent question, restart the gateway |
 
 Every settings file is backed up first, your other settings and hooks are kept, and running `init` again changes
-nothing. If the `openclaw` command is not on your PATH, or your `openclaw.json` is written in JSON5 (comments,
-unquoted keys), `init` changes nothing there and prints the two steps to do by hand.
+nothing. If the `openclaw` command is not on your PATH, if `init` runs without a terminal (OpenClaw asks the person to
+consent to the plugin's capabilities), or your `openclaw.json` is written in JSON5 (comments, unquoted keys), `init`
+changes nothing there and prints the steps to do by hand. `splabs-gate status` says whether OpenClaw has loaded the
+plugin; a plugin that is wired but not loaded is reported as such, because the agent then runs unchecked.
 
 ### Changing the rules by talking to Claude
 
@@ -208,8 +210,11 @@ an agent can never loosen its own gate.
 - **Paths**: compared as written with the folders above, the most specific folder first. A path with `..`, `./` or
   `//` in it does not pass: the gate never resolves a path, so it does not guess where one leads.
 - **Patches** (`apply_patch` in Codex and OpenClaw): go to a person. The gate does not read a patch.
-- **OpenClaw**: the rules of the plugin's starter table. `gateway` and `plugins` are closed, so the agent cannot
-  reconfigure the gateway or remove the gate. `exec` with `elevated` is closed, and every other `exec` is a shell
+- **OpenClaw**: the rules of the plugin's starter table, which names every tool of OpenClaw 2026.12.5. `gateway`,
+  `plugins` and `openclaw` are closed, so the agent cannot reconfigure the gateway or remove the gate; `secrets` only
+  requests a secret, and a request that names hosts goes to a person. The project folder is the workspace the owner set
+  in OpenClaw's config, never the `workdir` the model writes in a call; with no workspace set, a call that needs it is
+  refused. `exec` with `elevated` is closed, and every other `exec` is a shell
   line (below). `read`, `write` and `edit` follow the folders above.
 - **Shell lines**: the gate does not read a shell line for meaning, so in `enforce` and `decide` every line goes to a
   person (Codex, which cannot ask from a hook, refuses it), `git status` included. Three kinds of line are answered

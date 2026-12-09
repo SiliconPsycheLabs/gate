@@ -9,14 +9,15 @@ Settings, each also a keyword of `Gate(...)`:
   GATE_TABLE    the rules table the agent works under
   GATE_SESSION  one name for every action of one task (default: one per process)
   GATE_AGENT    the agent's name, as it appears on the tape
-  GATE_PRINCIPAL whose the calls are, as JSON: {"tenant": "acme", "credential": "crm-ro"} (optional, gate 2.13.0)
   GATE_RUN_LABEL a label for this run, written on each line of the tape so the console finds the run (optional);
                  never read to decide
 Every answer names its line of the tape: `Decision.ref` (pasted into the console's search it finds the line) and
 `Decision.action_id` (the row's number in the console), when the gate gave them.
-The principal is set here, by the company's side, never by the model: a `_principal` field inside a tool call's
-arguments is dropped and this one is sent in its place, so an agent cannot swap the tenant or the credential it acts
-for. The gate makes it part of the action: an opening given for one principal does not pass for another.
+Who acts is the company's word, never the agent's (gate version 4): the hosted gate drops every argument whose name starts with `_` and reads who acts only from the company's connector
+(`actor`) or, on `/manager/action`, from the actor the company's side sends with the objects. An agent's key cannot
+state it, so this client sends no principal: `principal=` and `GATE_PRINCIPAL`, kept from engine 2.13.0 so a caller
+that sets them does not break, are not sent and give a warning. A `_principal` the model writes into a tool call is
+dropped here too. An opening a person gives is for the tool and its arguments.
 If the gate cannot be reached the action does not pass (`fail_closed=True`, the default): an agent never acts
 without an answer.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import warnings
 import urllib.error
 import urllib.request
 import uuid
@@ -33,7 +35,9 @@ from typing import Any, Callable, Optional
 
 BASE = "/api/gate/table/v1/manager"
 AGENT_KEY_ENV = "SPLABS_GATE_AGENT_KEY"
-PRINCIPAL = "_principal"    # whose the call is: set by the company's side, never by the model (gate 2.13.0)
+PRINCIPAL = "_principal"    # engine 2.13.0's field for who acts; version 4 drops it, so it is never sent
+NOT_SENT = ("the principal is not sent: on gate version 4 who acts is the company's word, given by its connector "
+            "(actor) or by the company's side on /manager/action, never by an agent's key")
 
 
 class GateUnreachable(RuntimeError):
@@ -58,6 +62,21 @@ def _once(pairs):
 def loads_once(text):
     """`json.loads` that refuses a key written twice in one object (DuplicateKey, a ValueError)."""
     return json.loads(text, object_pairs_hook=_once)
+
+
+UNPARSED = "_unparsed"      # the adapters' mark for arguments that are not one JSON object, or write a key twice
+NOT_DECIDED = ("the arguments are not one JSON object, or write a key twice (parsers disagree on which value counts): "
+               "the call is not decided and does not run")
+
+
+def unparsed(args) -> bool:
+    """Whether an adapter marked the arguments as unreadable (`_unparsed`, at the top or under `arguments`). Such a
+    call is refused here and never sent: the hosted gate drops every argument whose name starts with `_`, so it would
+    decide on what is left while the tool runs the raw text."""
+    if not isinstance(args, dict):
+        return False
+    inner = args.get("arguments")
+    return UNPARSED in args or (isinstance(inner, dict) and UNPARSED in inner)
 
 
 @dataclass
@@ -114,21 +133,18 @@ class Gate:
         self.session = session or os.environ.get("GATE_SESSION") or f"s-{uuid.uuid4().hex[:12]}"
         self.agent = agent or os.environ.get("GATE_AGENT", "agent")
         self.fail_closed = fail_closed
-        env = os.environ.get("GATE_PRINCIPAL")
-        self.principal = dict(principal) if principal is not None else (json.loads(env) if env else None)
-        if self.principal is not None and not (isinstance(self.principal, dict) and self.principal and all(
-                isinstance(k, str) and isinstance(v, str) and v for k, v in self.principal.items())):
-            raise ValueError("the principal is an object of texts: {\"tenant\": \"acme\", \"credential\": \"crm-ro\"}")
+        if principal is not None or os.environ.get("GATE_PRINCIPAL"):
+            warnings.warn(NOT_SENT, stacklevel=2)
         self._send = transport or _urllib_transport(url or os.environ.get("GATE_URL", "https://splabs.io"),
                                                     agent_key or token or os.environ.get("GATE_TOKEN", ""), timeout)
 
     def decide(self, tool: str, args: dict, principal: Optional[dict] = None) -> Decision:
-        """One action, before it runs. `principal` overrides the gate's own for this call (a harness that serves
-        several tenants sets it per call); the model's arguments never carry it."""
+        """One action, before it runs. `principal` is kept for callers of engine 2.13.0 and is not sent (NOT_SENT)."""
+        if principal is not None:
+            warnings.warn(NOT_SENT, stacklevel=2)
+        if unparsed(args):
+            return Decision(False, NOT_DECIDED, "unparsed")
         args = {k: v for k, v in (args or {}).items() if k != PRINCIPAL}
-        who = principal if principal is not None else self.principal
-        if who:
-            args[PRINCIPAL] = dict(who)
         body = {"table": self.table, "session": self.session, "agent": self.agent, "tool": tool, "args": args}
         if not self.table:                            # an agent's key: the gate uses the table the agent is bound to
             del body["table"]

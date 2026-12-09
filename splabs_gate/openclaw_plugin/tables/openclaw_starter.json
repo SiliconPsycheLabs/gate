@@ -1,7 +1,7 @@
 {
  "gate": 4,
  "results": "open",
- "source": "openclaw_starter_source.json written for the gate version 4: a shell command, a patch, code to run and the terminal go to a person",
+ "source": "openclaw_starter_source.json written for the gate version 4 by splabs_gate.local.openclaw_starter_v4: a shell command, a patch, code to run, the terminal, the desktop and what writes outside go to a person",
  "table": "openclaw_starter",
  "tools": {
   "agents_list": {
@@ -66,8 +66,54 @@
     }
    }
   },
+  "canvas": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "code_execution": {
    "ask": "code to run: a person reads it, the gate does not",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "computer": {
+   "ask": "the desktop driven by the agent (clicks, keys): a person decides each use",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "conversations_list": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "conversations_send": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "conversations_turn": {
    "fields": {
     "arguments": {
      "any": true,
@@ -86,6 +132,60 @@
    }
   },
   "cron": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "dashboard": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "decision_evaluate": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "deep_research": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "dir_fetch": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "dir_list": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "dismiss_task": {
    "fields": {
     "arguments": {
      "any": true,
@@ -143,6 +243,25 @@
     }
    }
   },
+  "file_fetch": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "file_write": {
+   "ask": "a file written on a paired machine: a person confirms the path",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "gateway": {
    "closed": "the gateway's configuration is changed by the owner, not the agent",
    "fields": {
@@ -162,7 +281,80 @@
     }
    }
   },
+  "github_identity_status": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "github_publish": {
+   "ask": "an issue or a pull request published on GitHub under the owner's account: a person confirms",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "github_read": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "github_search": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "image_generate": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "intent": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "ls": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "memory_get": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "memory_search": {
    "fields": {
     "arguments": {
      "any": true,
@@ -180,7 +372,26 @@
     }
    }
   },
+  "mobile_ui": {
+   "ask": "a phone app driven by the agent: a person decides each use",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "music_generate": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "node_inference": {
    "fields": {
     "arguments": {
      "any": true,
@@ -198,8 +409,46 @@
     }
    }
   },
+  "openclaw": {
+   "closed": "OpenClaw's own setup and configuration (config set, repair) are changed by the owner, not the agent",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "pdf": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "plugins": {
    "closed": "plugins are installed, enabled, disabled and removed by the owner, not the agent",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "portal": {
+   "ask": "a local server opened to a route outside this machine: a person confirms",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "presence": {
    "fields": {
     "arguments": {
      "any": true,
@@ -245,6 +494,27 @@
    }
   },
   "secrets": {
+   "about": "ask the person for a secret value; the agent never lists, reads or deletes one",
+   "conditions": [
+    {
+     "else": "the agent may only ask the person for a secret; listing entries (it shows stored values) and deleting them are the owner's",
+     "expr": "\"action\" in args.arguments && args.arguments.action == \"request\""
+    },
+    {
+     "ask": true,
+     "else": "a secret that may be sent to hosts: the person confirms where it may go",
+     "expr": "!(\"allowedHosts\" in args.arguments) || size(args.arguments.allowedHosts) == 0"
+    }
+   ],
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "session_project": {
    "fields": {
     "arguments": {
      "any": true,
@@ -254,6 +524,24 @@
    }
   },
   "session_status": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "sessions": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "sessions_create": {
    "fields": {
     "arguments": {
      "any": true,
@@ -280,6 +568,15 @@
     }
    }
   },
+  "sessions_search": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "sessions_send": {
    "fields": {
     "arguments": {
@@ -298,7 +595,81 @@
     }
    }
   },
+  "sessions_yield": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "show_widget": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "skill_library": {
+   "ask": "a skill written into the library is read by every later run: a person confirms",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "skill_workshop": {
+   "ask": "a skill saved or changed is read by every later run: a person confirms",
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "skills_read": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "skills_search": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
   "subagents": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "suggest_task": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "talk_voice": {
    "fields": {
     "arguments": {
      "any": true,
@@ -336,6 +707,15 @@
    }
   },
   "tool_search": {
+   "fields": {
+    "arguments": {
+     "any": true,
+     "required": true,
+     "type": "object"
+    }
+   }
+  },
+  "transcripts": {
    "fields": {
     "arguments": {
      "any": true,

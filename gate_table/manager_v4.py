@@ -54,8 +54,8 @@ def _key(tool, args):
     return json.dumps([tool, args], sort_keys=True, default=str)
 
 
-def _gate(table, state):
-    g = Gate(table)
+def _gate(table, state, checked=False):
+    g = Gate(table, checked=checked)
     state = state or {}
     g.opened = list(state.get("one_shot", []))
     g.closings = [(c[0], c[1]) for c in (json.loads(x) if isinstance(x, str) else x for x in state.get("closings", []))]
@@ -149,11 +149,13 @@ def _rule_of(table, tool, got):
     return why[:200]
 
 
-def decide(table, action, view, state=None, translation=None):
+def decide(table, action, view, state=None, translation=None, checked=False):
+    """`checked`: the caller has already found this very table readable with `problems` (4.6.0), as a hook that starts
+    a process per action does with the hash of its table; the table is then not read again."""
     tool, asked = str(action.get("tool", "")), action.get("args")
     asked = asked if isinstance(asked, dict) else {}
     try:
-        g = _gate(table, state)
+        g = _gate(table, state, checked)
         before = _state(g)
     except Exception as e:  # noqa: BLE001  a table that cannot be read lets nothing through
         why = ("the table is not a table of the gate version 4" if (table or {}).get("gate") != 4

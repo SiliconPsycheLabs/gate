@@ -217,8 +217,9 @@ def starter_table(agent: str = "claude-code") -> dict:
         doors["exec"] = _shell_door()
         doors["exec_elevated"] = {"form": {"command": "string"},
                                   "closed": "a command outside the sandbox (elevated) is run by the owner, not the agent"}
-        doors["read"] = {"language": "path_read", "arg": "*", "form": {"path": "string"}}
-        for name in ("write", "edit"):
+        for name in OPENCLAW_READS:
+            doors[name] = {"language": "path_read", "arg": "*", "form": {"path": "string"}}
+        for name in OPENCLAW_WRITES:
             doors[name] = {"language": "path_write", "arg": "*", "form": {"path": "string"}}
         doors.update(PATCH_DOORS)
         return {"table": "openclaw_local", "version": 1,
@@ -242,6 +243,43 @@ def starter_table(agent: str = "claude-code") -> dict:
 
 
 SHELL_TOOL = {"claude-code": "Bash", "codex": "Bash", "openclaw": "exec"}
+
+# OpenClaw's tools read by their `path` (or `file_path`) against the folders of the machine: the file tools, `ls`, and
+# the file-transfer tools of a paired machine (OpenClaw 2026.12.5), whose absolute path is held to the same folders.
+OPENCLAW_READS = ("read", "ls", "file_fetch", "dir_fetch", "dir_list")
+OPENCLAW_WRITES = ("write", "edit", "file_write")
+PERSON = "person"           # a door of the OpenClaw source table every action of which goes to a person
+
+
+def to_person(doors: dict, v4: dict) -> dict:
+    """The doors marked `person` written as tools that ask a person (`ask`, after their checks): the source table's
+    word, kept by the gate version 4 table and by the local table alike."""
+    for name, d in (doors or {}).items():
+        if isinstance(d, dict) and d.get(PERSON) and name in v4.get("tools", {}) and "closed" not in v4["tools"][name]:
+            v4["tools"][name]["ask"] = str(d[PERSON])
+    return v4
+
+
+def openclaw_starter_v4() -> dict:
+    """The hosted gate's OpenClaw starter table (`tables/openclaw_starter.json`), built from the source table: its
+    doors converted to the gate version 4, a door marked `person` asks a person, and `exec` sends its command to a
+    person while its `elevated` stays closed. Written with `python -m splabs_gate.local openclaw-starter`."""
+    from gate_table.v4.convert_table import Converter
+    d = openclaw_dir()
+    if d is None:
+        raise FileNotFoundError("the OpenClaw plugin's folder is missing from this install")
+    src = json.loads((d / "tables" / "openclaw_starter_source.json").read_text(encoding="utf-8"))
+    v4 = to_person(src["doors"], Converter(src).table())
+    ex = v4["tools"]["exec"]
+    ex["about"] = "a shell line or a patch: it goes to a person, the gate keeps no sandbox"
+    ex["fields"]["arguments"] = {
+        "type": "object", "required": True, "other_keys": {"any": True, "list": True},
+        "fields": {"command": {"about": "read by a person: the gate does not read a shell value",
+                               "rules": [{"ask": {"wildcard": "*"}}]}}}
+    v4["source"] = ("openclaw_starter_source.json written for the gate version 4 by "
+                    "splabs_gate.local.openclaw_starter_v4: a shell command, a patch, code to run, the terminal, the "
+                    "desktop and what writes outside go to a person")
+    return v4
 
 # The tools of the gate's own local MCP server (`splabs_gate.local_mcp`), as Claude Code and Codex
 # name them: they read the rules and the log and write proposals; none of them changes a rule.
@@ -344,7 +382,7 @@ def door_args(tool: str, tool_input, cwd: str, agent: str = "claude-code") -> tu
     if agent == "openclaw":
         if tool == "exec":
             return ("exec_elevated" if ti.get("elevated") is True else "exec"), {"command": str(ti.get("command", ""))}
-        if tool in ("read", "write", "edit"):          # the path field is `path` or `file_path`
+        if tool in OPENCLAW_READS or tool in OPENCLAW_WRITES:     # the path field is `path` or `file_path`
             return tool, {"path": str(ti.get("path") or ti.get("file_path") or cwd)}
         if tool == "apply_patch":
             return tool, {"command": str(ti.get("input", ti.get("patch", "")))}
@@ -369,11 +407,13 @@ def load_table(path: Path) -> dict:
     return loads_table(path.read_text(encoding="utf-8"))
 
 
-def decide(table: dict, tool: str, tool_input, cwd: str, agent: str = "claude-code", perms: dict | None = None) -> dict:
+def decide(table: dict, tool: str, tool_input, cwd: str, agent: str = "claude-code", perms: dict | None = None,
+           base: Path | None = None) -> dict:
     """The record of one call: door, arguments, outcome (`pass` / `nopass`, with `ask` when it goes to a person), the
-    rule that decided, its reason. `perms`: the person's permission rules, decided as lines of the same table."""
+    rule that decided, its reason. `perms`: the person's permission rules, decided as lines of the same table. `base`:
+    the gate's home, where the hook keeps what makes the next call fast (`checked_tables`, the CEL parser)."""
     door, args = door_args(tool, tool_input, cwd, agent)
-    return decide_door(table, door, args, cwd, agent, perms)
+    return decide_door(table, door, args, cwd, agent, perms, base)
 
 
 def _fold(v4: dict, perms: dict | None) -> None:
@@ -411,20 +451,112 @@ def compiled(table: dict, cwd: str, perms: dict | None = None) -> dict:
     folder written as lines on the path (most specific first, `/..` denied), the texts the shell may not name as deny
     lines, and the shell line and a patch sent to a person. Deterministic: the same table and folder, the same lines."""
     from gate_table.v4.convert_table import Converter
-    t = expand(table, cwd)
-    v4 = t if (table or {}).get("gate") == 4 else Converter(t).table()
+    if (table or {}).get("gate") == 4:                   # a table written for the engine is read as it is: the folder
+        t = v4 = json.loads(json.dumps(table))           # keys added below are not keys of a version 4 table, and the
+    else:                                                # person's rules are folded into a copy, never into theirs
+        t = expand(table, cwd)
+        v4 = to_person(t.get("doors"), Converter(t).table())
     _fold(v4, perms)
     v4["version"] = int(t.get("version", 0) or 0)
     return v4
 
 
-def decide_door(table: dict, door: str, args: dict, cwd: str, agent: str = "claude-code", perms: dict | None = None) -> dict:
+# What the hook keeps between calls, so a call costs about a Python start and not a table read (defect of 2026-12-08:
+# about 180 ms a call, most of it CEL). Neither changes an answer: a table is checked whole before its hash is kept,
+# and the parser is the one celpy builds, saved and loaded back. Both live in the gate's home, which the gate's own
+# lines protect from the agent like the tables themselves (the parser file is a pickle, read as code is).
+CHECKED_TABLES = "checked_tables.json"
+CHECKED_KEEP = 64
+_CEL_KEYS = ('"expr"', '"conditions"', '"result_conditions"', '"bind"', '"requires"', '"moves"')
+
+
+def table_hash(t: dict) -> str:
+    """The hash of a compiled table and of the engine that reads it: a new engine checks every table again."""
+    import hashlib
+    from gate_table import __version__
+    return hashlib.sha256((__version__ + json.dumps(t, sort_keys=True, default=str)).encode()).hexdigest()
+
+
+def _checked(base: Path) -> list:
+    try:
+        got = json.loads((base / CHECKED_TABLES).read_text(encoding="utf-8"))
+        return [h for h in got if isinstance(h, str)] if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _keep_checked(base: Path, h: str) -> None:
+    """Adds a hash (the newest kept last, at most CHECKED_KEEP). Written whole and renamed: a reader never sees half a
+    file. Two hooks writing at once may drop one hash, which only means that table is checked once more."""
+    hashes = [x for x in _checked(base) if x != h][-(CHECKED_KEEP - 1):] + [h]
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=base, prefix=".checked.")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(hashes, f)
+        os.replace(tmp, base / CHECKED_TABLES)
+    except OSError:
+        pass                                             # not kept: the next call checks the table again
+
+
+def cel_parser(base: Path) -> None:
+    """celpy's parser, built once and kept in the gate's home: building it takes about 70 ms a process, loading it
+    about 7. It is the parser celpy itself builds (`CELParser()`), saved with lark's own `save` and loaded with `load`,
+    so no option of it is written here; the file name carries a hash of celpy's parser code and grammar, and the
+    versions of lark and Python."""
+    try:
+        import hashlib
+        import celpy.celparser as cp
+        import lark
+    except ImportError:
+        return                                           # no CEL: the engine says so when an expression is read
+    if cp.CELParser.CEL_PARSER is not None:
+        return
+    here = Path(cp.__file__)                             # the grammar and the code that builds the parser from it
+    key = hashlib.sha256(b"|".join([here.read_bytes(), (here.parent / "cel.lark").read_bytes(),
+                                    lark.__version__.encode(), str(sys.version_info[:2]).encode()])).hexdigest()[:16]
+    path = base / f"cel_parser.{key}.lark"
+    try:
+        with open(path, "rb") as f:
+            cp.CELParser.CEL_PARSER = lark.Lark.load(f)
+        return
+    except Exception:  # noqa: BLE001  missing or unreadable: built again below
+        cp.CELParser.CEL_PARSER = None
+    cp.CELParser()
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=base, prefix=".cel_parser.")
+        with os.fdopen(fd, "wb") as f:
+            cp.CELParser.CEL_PARSER.save(f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def decide_door(table: dict, door: str, args: dict, cwd: str, agent: str = "claude-code", perms: dict | None = None,
+                base: Path | None = None) -> dict:
     """`decide` from the door and its arguments, as the log keeps them (used to replay past calls on a new table). An
-    answer that goes to a person (a shell line, a patch) is `nopass` with `ask` and the rule `person`."""
+    answer that goes to a person (a shell line, a patch) is `nopass` with `ask` and the rule `person`.
+
+    With `base` (the hook), a table whose hash is in `checked_tables.json` is not checked again (`checked=True`), and
+    a table not yet there is checked whole first: one with a problem is never kept, and the engine refuses it as
+    always. CEL is imported only when the table is checked or the tool's own lines read an expression."""
     from gate_table import manager_v4
     t = compiled(table, cwd, perms)
     args = {k: v for k, v in args.items() if k != "paths"}
-    rec, _ = manager_v4.decide(t, {"tool": door, "args": args}, None, None)
+    checked = False
+    if base is not None:
+        h = table_hash(t)
+        checked = h in _checked(base)
+        tool = json.dumps((t.get("tools") or {}).get(door) or {})
+        if not checked or any(k in tool for k in _CEL_KEYS):
+            cel_parser(base)
+        if not checked:
+            from gate_table.v4.engine import problems
+            if not problems(t):
+                _keep_checked(base, h)
+                checked = True
+    rec, _ = manager_v4.decide(t, {"tool": door, "args": args}, None, None, checked=checked)
     out = {"door": door, "args": args, "outcome": rec.get("outcome", "nopass"), "rule": rec.get("rule", ""),
            "reason": rec.get("reason", ""), "shape": rec.get("shape"), "table_name": str(t.get("table", "")),
            "table_version": int(t.get("version", 0) or 0)}
@@ -678,6 +810,34 @@ def person_answer(agent: str, reason: str) -> dict:
     return _pre("ask", f"A PERSON CONFIRMS, by the gate: {reason}")
 
 
+def _without_rule(reason: str, rule: str) -> str:
+    """The reason without the rule's id at its end, for a message that already names the rule (it is said once)."""
+    tail = f" ({rule})"
+    return reason[: -len(tail)] if rule and reason.endswith(tail) else reason
+
+
+def denied(rule: str, reason: str) -> str:
+    """The refusal the agent reads, naming the rule once: when the engine's own reason is all the rule there is (a
+    field the table does not declare, a tool it does not name), the reason alone."""
+    why = _without_rule(reason, rule)
+    return f"DENIED by the gate: {why}" if not rule or rule == why[:200] else f"DENIED by the gate ({rule}): {why}"
+
+
+def project_folder(event: dict, agent: str) -> str:
+    """The folder the agent works in (the tables' `$PROJECT`), from the host and never from a field the model writes.
+
+    Claude Code and Codex put the session's folder in the hook event (`cwd`). The OpenClaw plugin puts there the agent's
+    workspace from the owner's OpenClaw configuration; it never reads a tool's `workdir`. For OpenClaw there is no
+    fallback: an event without an absolute folder is refused (in enforce and decide), since the process's own folder is
+    not the agent's and `/` would open the whole disk."""
+    cwd = str(event.get("cwd") or "")
+    if agent == "openclaw":
+        if not cwd or not os.path.isabs(cwd):
+            raise ValueError("the OpenClaw event names no workspace folder, so the project folder is unknown")
+        return cwd
+    return cwd or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+
+
 def handle(event: dict, agent: str = "claude-code", base: Path | None = None) -> dict | None:
     """The answer to the agent for one PreToolUse event, or None (no answer). Records the decision.
 
@@ -694,18 +854,18 @@ def handle(event: dict, agent: str = "claude-code", base: Path | None = None) ->
     cfg = read_config(base)
     mode = cfg["mode"]
     tool, ti = str(event.get("tool_name", "")), event.get("tool_input") or {}
-    cwd = str(event.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    cwd = project_folder(event, agent)
     table = load_table(base / "tables" / cfg["tables"].get(agent, TABLES[agent]))
     perm_path = base / "tables" / cfg["permissions"].get(agent, PERMISSIONS[agent])
     perms = json.loads(perm_path.read_text(encoding="utf-8")) if perm_path.exists() else {"rules": []}
     table, perms, layer = with_team(agent, table, perms, cwd)
-    rec = decide(table, tool, ti, cwd, agent, perms)
+    rec = decide(table, tool, ti, cwd, agent, perms, base)
     perm = permission(perms, tool, ti)
 
     answer = None
     asked = bool(rec.get("ask"))
     if mode in ("enforce", "decide") and rec["outcome"] != "pass" and not asked:
-        answer = _pre("deny", f"DENIED by the gate ({rec['rule']}): {rec['reason']}")
+        answer = _pre("deny", denied(rec["rule"], rec["reason"]))
     elif mode == "decide" and perm is not None and rec["outcome"] == "pass":
         decision = perm["decision"]
         word = {"allow": "ALLOWED", "deny": "DENIED", "ask": "A PERSON CONFIRMS"}[decision]
@@ -728,6 +888,9 @@ def handle(event: dict, agent: str = "claude-code", base: Path | None = None) ->
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[1] == "openclaw-starter":
+        print(json.dumps(openclaw_starter_v4(), indent=1, sort_keys=True))
+        return 0
     if len(argv) < 2 or argv[1] != "hook":
         print("usage: python -m splabs_gate.local hook [--agent claude-code|codex|openclaw]", file=sys.stderr)
         return 2

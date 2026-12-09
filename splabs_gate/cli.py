@@ -20,8 +20,9 @@ Everything is decided on this machine (`splabs_gate.local`): no server, no key, 
 Wiring, per agent:
 - Claude Code: a PreToolUse hook in ~/.claude/settings.json.
 - Codex: the same hook in ~/.codex/hooks.json (hooks are on by default; the person trusts it once in Codex's /hooks).
-- OpenClaw: the gate plugin (splabs_gate/openclaw_plugin) installed with `openclaw plugins install --link`, in local mode, and
-  its entry in ~/.openclaw/openclaw.json.
+- OpenClaw: the gate plugin (splabs_gate/openclaw_plugin) installed by copy with `openclaw plugins install --force`, run on the
+  person's terminal so they answer OpenClaw's consent question (without a terminal, the command is printed with
+  `--accept-capabilities` and nothing changes), in local mode, and its entry in ~/.openclaw/openclaw.json.
 Each settings file is backed up before it is changed, every other key and hook is kept, and running init again
 changes nothing.
 
@@ -64,7 +65,9 @@ COVERAGE = {
               "the hook runs only once trusted in Codex's /hooks; a changed hook command must be trusted again"],
     "openclaw": ["every tool call goes through the plugin's before_tool_call; `exec` with `elevated` is closed",
                  "an `ask` becomes an OpenClaw approval request for the owner",
-                 "`read`, `write` and `edit` are read by their `path` (or `file_path`) field"],
+                 "`read`, `write`, `edit`, `ls` and the paired-machine file tools are read by their `path` field",
+                 "OpenClaw's own setup tool (`openclaw`), `gateway` and `plugins` are closed; `secrets` only asks the "
+                 "person for a value"],
 }
 
 # Replaced in tests.
@@ -191,53 +194,153 @@ def openclaw_config_path() -> Path:
 
 
 def openclaw_entry() -> dict:
-    return {"enabled": True, "config": {"local": True, "python": sys.executable}}
+    # allowPromptModification false: the plugin decides tool calls and never rewrites a prompt (OpenClaw 2026.12.5)
+    return {"enabled": True, "hooks": {"allowPromptModification": False},
+            "config": {"local": True, "python": sys.executable}}
 
 
 def _openclaw_snippet() -> str:
     return json.dumps({"plugins": {"entries": {PLUGIN_ID: openclaw_entry()}}}, indent=2)
 
 
+def openclaw_install_command(plugin: Path, accept: bool = False) -> list[str]:
+    """Installs the plugin by copy into OpenClaw's own extensions folder (`--force` overwrites an earlier copy): a
+    linked install points into this Python's site-packages and vanishes without a word when that environment is
+    removed. `--accept-capabilities` stands in for the person's answer to OpenClaw's capability prompt."""
+    return ["openclaw", "plugins", "install", "--force", *(["--accept-capabilities"] if accept else []), str(plugin)]
+
+
+def _interactive() -> bool:
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _ours_link(path: str, plugin: Path) -> bool:
+    """A load path an earlier `splabs-gate init` wrote (a linked install of this package's plugin folder)."""
+    p = Path(path)
+    return str(p) == str(plugin) or (p.name == "openclaw_plugin" and p.parent.name == "splabs_gate")
+
+
+def openclaw_plugin_state() -> dict | None:
+    """OpenClaw's own word on the plugin (`openclaw plugins list --json`): its entry, or None when the command is
+    missing or its answer cannot be read."""
+    if not _which("openclaw"):
+        return None
+    try:
+        r = _run(["openclaw", "plugins", "list", "--json"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    text = r.stdout or ""
+    try:
+        data = json.loads(text[text.index("{"):])
+    except ValueError:
+        return None
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    for p in plugins or []:
+        if isinstance(p, dict) and p.get("id") == PLUGIN_ID:
+            return p
+    return {}
+
+
+def _same_files(a: Path, b: Path) -> bool:
+    try:
+        return all((a / n).read_bytes() == (b / n).read_bytes()
+                   for n in ("index.js", "gate.js", "openclaw.plugin.json", "package.json"))
+    except OSError:
+        return False
+
+
 def wire_openclaw(backups: Path) -> list[str]:
-    """Installs the gate plugin (linked to the package's copy) and writes its entry in openclaw.json. Lines to print."""
+    """Installs the gate plugin (a copy of the package's plugin folder) and writes its entry in openclaw.json. Lines to
+    print. OpenClaw asks the person to consent to the plugin's capabilities on a terminal: with one, the install runs
+    attached to it; without one, nothing is changed and the exact commands are printed."""
     plugin = L.openclaw_dir()
     if plugin is None:
         return ["the plugin's files are missing from this install of splabs-gate; reinstall the package"]
     cfg_path = openclaw_config_path()
-    out = []
+    by_hand = [f"    {' '.join(openclaw_install_command(plugin, accept=True))}",
+               f"then add to {cfg_path}:", *("    " + ln for ln in _openclaw_snippet().splitlines()),
+               "and run `splabs-gate init` again to check."]
     if not _which("openclaw"):
-        return ["the `openclaw` command is not on PATH, so nothing was changed. Run, in your own terminal:",
-                f"    openclaw plugins install --link --force {plugin}",
-                f"then add to {cfg_path}:", *("    " + ln for ln in _openclaw_snippet().splitlines()),
-                "and run `splabs-gate init` again to check."]
-    r = _run(["openclaw", "plugins", "install", "--link", "--force", str(plugin)], capture_output=True, text=True,
-             timeout=120)
-    if r.returncode != 0:
-        return [f"`openclaw plugins install` failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[:300]}",
-                "nothing else was changed"]
-    out.append(f"plugin linked from {plugin}")
+        return ["the `openclaw` command is not on PATH, so nothing was changed. Run, in your own terminal:", *by_hand]
+    out = []
+    state = openclaw_plugin_state() or {}
+    root = Path(str(state.get("rootDir") or ""))
+    if state.get("status") == "loaded" and root.is_dir() and not _ours_link(str(root), plugin) and _same_files(root, plugin):
+        out.append(f"plugin already installed ({root})")
+    elif not _interactive():
+        return ["OpenClaw asks a person to accept the plugin's capabilities, and this is not a terminal, so nothing "
+                "was changed. Run, in your own terminal:", *by_hand]
+    else:
+        print("  OpenClaw: installing the plugin; OpenClaw may ask you to accept its capabilities", flush=True)
+        r = _run(openclaw_install_command(plugin), timeout=600)        # attached to the terminal: the person answers
+        if r.returncode != 0:
+            return [f"`openclaw plugins install` failed (exit {r.returncode}); nothing else was changed. To install "
+                    "without the prompt, run in your own terminal:", *by_hand]
+        out.append(f"plugin installed (a copy of {plugin})")
     try:
         data = _read_json(cfg_path)
     except SystemExit:
         return out + [f"{cfg_path} is JSON5 (comments or unquoted keys), which this installer does not rewrite. Add:",
                       *("    " + ln for ln in _openclaw_snippet().splitlines())]
-    entries = data.setdefault("plugins", {}).setdefault("entries", {})
-    want = openclaw_entry()
-    if entries.get(PLUGIN_ID) == want:
+    plugins = data.setdefault("plugins", {})
+    entries = plugins.setdefault("entries", {})
+    load = plugins.get("load") if isinstance(plugins.get("load"), dict) else None
+    old_links = [p for p in (load or {}).get("paths") or [] if isinstance(p, str) and _ours_link(p, plugin)]
+    cur = entries.get(PLUGIN_ID) if isinstance(entries.get(PLUGIN_ID), dict) else {}
+    ours = openclaw_entry()             # the person's own settings in the entry (timeoutMs, onDeny) are kept
+    want = {**cur, **ours, "hooks": {**(cur.get("hooks") or {}), **ours["hooks"]},
+            "config": {**(cur.get("config") or {}), **ours["config"]}}
+    if entries.get(PLUGIN_ID) == want and not old_links:
         return out + ["already wired"]
     _backup(cfg_path, backups, "openclaw")
     entries[PLUGIN_ID] = want
+    if old_links:                       # an earlier linked install: the copy replaces it, two would load the id twice
+        load["paths"] = [p for p in load["paths"] if p not in old_links]
+        if not load["paths"]:
+            del load["paths"]
+        if not load:
+            del plugins["load"]
     L._atomic_write(cfg_path, json.dumps(data, indent=2) + "\n")
     return out + [f"wired ({cfg_path}); restart the OpenClaw gateway so it loads the plugin"]
 
 
-def openclaw_wired() -> bool:
+def openclaw_status() -> tuple[bool, str]:
+    """(wired and loaded, what to print). The entry in openclaw.json is not enough: a load path that is gone, or a
+    plugin OpenClaw does not load, leaves every action unchecked while the entry still reads as wired."""
+    cfg_path = openclaw_config_path()
     try:
-        data = json.loads(openclaw_config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    e = ((data.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID) or {}
-    return bool(e.get("enabled") and (e.get("config") or {}).get("local"))
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except OSError:
+        return False, ""
+    except ValueError:
+        return False, f"{cfg_path} could not be read as JSON; check it with `openclaw plugins list`"
+    plugins = data.get("plugins") or {}
+    e = (plugins.get("entries") or {}).get(PLUGIN_ID) or {}
+    if not (e.get("enabled") and (e.get("config") or {}).get("local")):
+        return False, ""
+    gone = [p for p in ((plugins.get("load") or {}).get("paths") or [])
+            if isinstance(p, str) and not Path(os.path.expanduser(p)).exists()]
+    state = openclaw_plugin_state()
+    if state is None:
+        why = "the `openclaw` command is not on PATH" if not _which("openclaw") else "`openclaw plugins list` did not answer"
+        extra = f"; a plugin load path is gone ({', '.join(gone)})" if gone else ""
+        return False, (f"NOT CHECKED: wired in {cfg_path}, but {why}, so whether OpenClaw loads the plugin is unknown"
+                       f"{extra}; until it loads, OpenClaw's actions run unchecked")
+    root = str(state.get("rootDir") or "")
+    if state.get("status") != "loaded" or not root or not Path(root).is_dir():
+        detail = f"status {state.get('status') or 'not listed'}" + (f", load path gone: {', '.join(gone)}" if gone else "")
+        return False, (f"NOT LOADED: wired in {cfg_path}, but OpenClaw does not load the plugin ({detail}); every "
+                       "action of OpenClaw runs unchecked. Run `splabs-gate init` again")
+    return True, f"wired in {cfg_path}, loaded from {root}"
+
+
+def openclaw_wired() -> bool:
+    return openclaw_status()[0]
 
 
 def unwire_openclaw(backups: Path) -> bool:
@@ -436,8 +539,19 @@ def cmd_init(args) -> int:
     if mode == "shadow":
         print("Shadow mode: every call is decided and recorded, nothing is blocked. After a few days of work, read")
         print("`splabs-gate log` and `splabs-gate tools`, then switch with `splabs-gate mode enforce`.")
-    print("Try it now: splabs-gate test. To change the rules, type /gate in Claude Code.")
+    print(next_steps([a for a in L.AGENTS if _found(a) or forced[a]]))
     return 0
+
+
+def next_steps(agents: list[str]) -> str:
+    """The last line of init, for the agents found: Claude Code has the /gate skill, the others the gate's commands."""
+    if "claude-code" in agents:
+        return "Try it now: splabs-gate test. To change the rules, type /gate in Claude Code."
+    if "codex" in agents:
+        return "Try it now: splabs-gate test. To change the rules, ask Codex (it proposes through the gate's MCP " \
+               "server) or run `splabs-gate tools`; a proposal takes effect with `splabs-gate apply`."
+    return "Try it now: splabs-gate test. To change the rules, run `splabs-gate tools` and `splabs-gate tools add`; " \
+           "`splabs-gate status` says whether OpenClaw loads the plugin."
 
 
 def _counts(db, since: str | None = None) -> dict:
@@ -471,7 +585,7 @@ def cmd_status(args) -> int:
         db.close()
     for agent in L.AGENTS:
         if agent == "openclaw":
-            wired = f"wired in {openclaw_config_path()}" if openclaw_wired() else ""
+            ok, wired = openclaw_status()
         else:
             places = hook_places(agent)
             wired = "wired in " + ", ".join(places) if places else ""
@@ -565,6 +679,10 @@ def cmd_tools(args) -> int:
         if not args.name:
             print("usage: splabs-gate tools add NAME [--agent claude-code|codex|openclaw]", file=sys.stderr)
             return 2
+        if args.name in P.PROTECTED_TOOLS:
+            print(f"Refused: {args.name} is part of the gate's own protection (it changes the agent's configuration "
+                  "or the gate itself); it is not added to the menu.", file=sys.stderr)
+            return 1
         if not confirmed_by_person(f"Add the tool {args.name} to {NAMES[args.agent]}'s menu (calls to it will pass)"):
             return 1
         path = base / "tables" / L.read_config(base)["tables"].get(args.agent, L.TABLES[args.agent])

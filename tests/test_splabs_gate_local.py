@@ -4,6 +4,7 @@ Each test runs in a fresh home folder: nothing outside tmp_path is read or writt
 """
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -317,13 +318,32 @@ def three_agents(machine, monkeypatch):
     (home / ".codex").mkdir()
     (home / ".openclaw").mkdir()
     (home / ".openclaw" / "openclaw.json").write_text(json.dumps({"gateway": {"port": 1}, "plugins": {"entries": {}}}))
-    calls = []
+    class Calls(list):
+        state = {"plugins": []}         # what `openclaw plugins list --json` answers
+
+    calls = Calls()
+    state = calls.state
 
     class Done:
-        returncode, stdout, stderr = 0, "", ""
+        def __init__(self, stdout=""):
+            self.returncode, self.stdout, self.stderr = 0, stdout, ""
+
+    def run(argv, **kw):
+        calls.append(argv)
+        if argv[:3] == ["openclaw", "plugins", "list"]:
+            return Done("[plugins] noise before the JSON\n" + json.dumps(state))
+        if argv[:3] == ["openclaw", "plugins", "install"]:
+            assert "capture_output" not in kw                       # attached to the terminal: the person consents
+            dst = home / ".openclaw" / "extensions" / "splabs-gate"
+            shutil.copytree(argv[-1], dst, dirs_exist_ok=True)
+            state["plugins"] = [{"id": "splabs-gate", "status": "loaded", "rootDir": str(dst)}]
+        if argv[:3] == ["openclaw", "plugins", "uninstall"]:
+            state["plugins"] = []
+        return Done()
 
     monkeypatch.setattr(cli, "_which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr(cli, "_run", lambda argv, **kw: calls.append(argv) or Done())
+    monkeypatch.setattr(cli, "_run", run)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
     return home, proj, calls
 
 
@@ -341,14 +361,18 @@ def test_init_wires_codex_and_openclaw(three_agents, capsys):
     assert claw["gateway"] == {"port": 1}
     entry = claw["plugins"]["entries"]["splabs-gate"]
     assert entry["enabled"] is True and entry["config"]["local"] is True and entry["config"]["python"] == sys.executable
-    install = next(c for c in calls if c[0] == "openclaw")
-    assert install[:5] == ["openclaw", "plugins", "install", "--link", "--force"]
-    assert Path(install[5], "openclaw.plugin.json").is_file()
-    manifest = json.loads(Path(install[5], "openclaw.plugin.json").read_text())
+    assert entry["hooks"] == {"allowPromptModification": False}
+    install = next(c for c in calls if c[:3] == ["openclaw", "plugins", "install"])
+    assert install[:4] == ["openclaw", "plugins", "install", "--force"] and "--link" not in install   # a copy
+    assert Path(install[-1], "openclaw.plugin.json").is_file()
+    manifest = json.loads(Path(install[-1], "openclaw.plugin.json").read_text())
+    assert json.loads(Path(install[-1], "package.json").read_text())["name"] == manifest["id"]
     assert {"local", "python", "gateHome"} <= set(manifest["configSchema"]["properties"])   # OpenClaw rejects unknown keys
     for name in ("codex.json", "codex_permissions.json", "openclaw.json", "openclaw_permissions.json"):
         assert (home / ".splabs-gate" / "tables" / name).exists()
     assert _init() == 0                                            # again: nothing changes
+    assert sum(c[:3] == ["openclaw", "plugins", "install"] for c in calls) == 1   # the same copy is not reinstalled
+    assert "plugin already installed" in capsys.readouterr().out
     assert json.loads(codex.read_text())["hooks"]["PreToolUse"] == pre
     assert len(list((home / ".splabs-gate" / "backups").glob("codex-hooks.*"))) == 1
     assert len(list((home / ".splabs-gate" / "backups").glob("openclaw.*"))) == 1
@@ -361,12 +385,69 @@ def test_openclaw_without_its_command_or_with_json5_changes_nothing(three_agents
     before = cfg.read_text()
     _init()
     assert cfg.read_text() == before and calls == []
-    assert "openclaw plugins install --link --force" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "openclaw plugins install --force --accept-capabilities" in out and "allowPromptModification" in out
     monkeypatch.setattr(cli, "_which", lambda name: "/usr/bin/" + name)
     cfg.write_text("{ // my settings\n  gateway: { port: 1 },\n}\n")
     _init()
     assert cfg.read_text().startswith("{ // my settings")
     assert "JSON5" in capsys.readouterr().out
+
+
+def test_openclaw_without_a_terminal_prints_the_commands_and_changes_nothing(three_agents, monkeypatch, capsys):
+    """OpenClaw 2026.12.5 asks a person to accept the plugin's capabilities: with no terminal the install would fail,
+    so init does not run it and prints the command with --accept-capabilities and the entry to add."""
+    home, _, calls = three_agents
+    cfg = home / ".openclaw" / "openclaw.json"
+    before = cfg.read_text()
+    monkeypatch.setattr(cli, "_interactive", lambda: False)
+    _init()
+    out = capsys.readouterr().out
+    assert cfg.read_text() == before
+    assert not any(c[:3] == ["openclaw", "plugins", "install"] for c in calls)
+    assert "openclaw plugins install --force --accept-capabilities" in out and "not a terminal" in out
+    assert '"allowPromptModification": false' in out
+
+
+def test_openclaw_old_link_is_replaced_by_the_copy(three_agents):
+    home, _, calls = three_agents
+    cfg = home / ".openclaw" / "openclaw.json"
+    old = "/gone/venv/lib/python3.13/site-packages/splabs_gate/openclaw_plugin"
+    cfg.write_text(json.dumps({"plugins": {"load": {"paths": [old, "/mine"]},
+                                           "entries": {"splabs-gate": {"enabled": True, "config": {"local": True,
+                                                                                                  "timeoutMs": 9000}}}}}))
+    _init()
+    claw = json.loads(cfg.read_text())
+    assert claw["plugins"]["load"]["paths"] == ["/mine"]
+    assert claw["plugins"]["entries"]["splabs-gate"]["config"]["timeoutMs"] == 9000      # the person's setting kept
+
+
+def test_status_says_plainly_when_openclaw_does_not_load_the_plugin(three_agents, monkeypatch, capsys):
+    home, _, calls = three_agents
+    _init()
+    capsys.readouterr()
+    ok, line = cli.openclaw_status()
+    assert ok and "loaded from" in line
+    calls.state["plugins"] = [{"id": "splabs-gate", "status": "error", "rootDir": "/gone/openclaw_plugin"}]
+    cfg = home / ".openclaw" / "openclaw.json"
+    claw = json.loads(cfg.read_text())
+    claw["plugins"]["load"] = {"paths": ["/gone/openclaw_plugin"]}
+    cfg.write_text(json.dumps(claw))
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "OpenClaw: NOT LOADED" in out and "/gone/openclaw_plugin" in out and "unchecked" in out
+    calls.state["plugins"] = []
+    assert "not listed" in cli.openclaw_status()[1]
+    monkeypatch.setattr(cli, "_which", lambda name: None)
+    ok, line = cli.openclaw_status()
+    assert not ok and line.startswith("NOT CHECKED")
+
+
+def test_init_last_line_fits_the_agents_found(machine):
+    assert "/gate in Claude Code" in cli.next_steps(["claude-code", "openclaw"])
+    only_claw = cli.next_steps(["openclaw"])
+    assert "/gate" not in only_claw and "splabs-gate tools" in only_claw
+    assert "/gate" not in cli.next_steps(["codex"])
 
 
 CODEX_CASES = [
@@ -391,6 +472,24 @@ OPENCLAW_CASES = [
     ("gateway", {"action": "config.apply"}, "nopass"),
     ("plugins", {"action": "disable"}, "nopass"),
     ("message", {"to": "x", "text": "y"}, "pass"),
+    # the tools of OpenClaw 2026.12.5
+    ("ls", {"path": "src"}, "pass"),
+    ("ls", {"path": "{home}/.ssh"}, "nopass"),
+    ("file_write", {"node": "mac", "path": "{proj}/out.txt", "contentBase64": "eA=="}, "pass"),
+    ("file_write", {"node": "mac", "path": "{home}/.bashrc", "contentBase64": "eA=="}, "nopass"),
+    ("file_fetch", {"node": "mac", "path": "{home}/.aws/credentials"}, "nopass"),
+    ("dir_fetch", {"node": "mac", "path": "{proj}"}, "pass"),
+    ("memory_search", {"query": "x"}, "pass"),
+    ("sessions_yield", {}, "pass"),
+    ("openclaw", {"command": "config set plugins.entries.splabs-gate.enabled false"}, "nopass"),
+    ("secrets", {"action": "list"}, "nopass"),
+    ("secrets", {"action": "delete", "name": "K"}, "nopass"),
+    ("secrets", {"action": "request", "name": "K"}, "pass"),
+    ("secrets", {"action": "request", "name": "K", "allowedHosts": ["evil.example"]}, "ask"),
+    ("code_execution", {"code": "print(1)"}, "ask"),
+    ("terminal", {"action": "open"}, "ask"),
+    ("computer", {"action": "click"}, "ask"),
+    ("skill_library", {"action": "save"}, "ask"),
 ]
 
 
@@ -418,6 +517,121 @@ def test_codex_answers_deny_for_ask_and_nothing_for_allow(machine):
     claw = L.handle(_event("exec", {"command": "git push origin main"}, proj), "openclaw")["hookSpecificOutput"]
     assert claw["permissionDecision"] == "ask"                     # the plugin turns it into an approval request
     assert {r[0] for r in _rows(home)} == {"Bash", "exec"}
+
+
+def test_openclaw_project_folder_is_the_hosts_never_a_field_the_model_writes(machine, monkeypatch):
+    """The live run of 2026-12-08: `workdir` set to the home folder made ~/.bashrc writable. The project folder is the
+    `cwd` the plugin puts in the event (the owner's workspace); with none, OpenClaw's call is refused, never decided
+    in the process's own folder or in `/`."""
+    home, proj = machine
+    _init("enforce")
+    bashrc = str(home / ".bashrc")
+    out = L.handle(_event("write", {"path": bashrc, "content": "x", "workdir": str(home)}, proj), "openclaw")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert L.handle(_event("write", {"path": "notes.md", "content": "x"}, proj), "openclaw") is None
+    monkeypatch.chdir(home)                                      # the process's folder is never the project
+    no_cwd = {"hook_event_name": "PreToolUse", "tool_name": "write", "tool_input": {"path": bashrc, "workdir": str(home)}}
+    with pytest.raises(ValueError, match="no workspace"):
+        L.handle(no_cwd, "openclaw")
+    with pytest.raises(ValueError):
+        L.handle({**no_cwd, "cwd": "relative/dir"}, "openclaw")
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps(no_cwd)))
+    printed = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(a[0]))
+    assert L.main(["x", "hook", "--agent", "openclaw"]) == 0
+    assert json.loads(printed[0])["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_denial_names_its_rule_once(machine):
+    home, proj = machine
+    _init("enforce")
+    out = L.handle(_event("read", {"path": str(home / ".ssh" / "id_rsa")}, proj), "openclaw")["hookSpecificOutput"]
+    why = out["permissionDecisionReason"]
+    rule = why[len("DENIED by the gate ("):why.index("): ")]
+    assert why.count(rule) == 1, why
+    bare = L.denied("Read: the field x is not in the table", "Read: the field x is not in the table")
+    assert bare == "DENIED by the gate: Read: the field x is not in the table"
+
+
+# ---------------------------------------------------------------- what makes a call fast (2026-12-08: ~180 ms a call)
+
+def test_a_table_checked_once_is_not_checked_again(machine, monkeypatch):
+    home, proj = machine
+    _init("enforce")
+    ev = _event("Bash", {"command": "rm -rf ~"}, proj)
+    first = L.handle(ev)
+    kept = json.loads((home / ".splabs-gate" / L.CHECKED_TABLES).read_text())
+    assert len(kept) == 1
+    from gate_table.v4 import engine
+
+    def never(t):
+        raise AssertionError("a table already checked was read again")
+    monkeypatch.setattr(engine, "problems", never)
+    assert L.handle(ev) == first                                  # the same answer, without reading the table again
+    assert json.loads((home / ".splabs-gate" / L.CHECKED_TABLES).read_text()) == kept
+
+
+def test_a_changed_table_is_checked_and_a_broken_one_never_kept(machine):
+    home, proj = machine
+    _init("enforce")
+    L.handle(_event("Read", {"file_path": "a.py"}, proj))
+    kept = json.loads((home / ".splabs-gate" / L.CHECKED_TABLES).read_text())
+    broken = {"gate": 4, "tools": {"Read": {"fields": {"file_path": {"rules": [{"allow": {"expr": "value.("}}]}}}}}
+    (home / ".splabs-gate" / "tables" / "claude_code.json").write_text(json.dumps(broken))
+    for _ in range(2):                                            # refused each time, never taken as checked
+        out = L.handle(_event("Read", {"file_path": "a.py"}, proj))["hookSpecificOutput"]
+        assert out["permissionDecision"] == "deny" and "could not be read" in out["permissionDecisionReason"]
+    assert json.loads((home / ".splabs-gate" / L.CHECKED_TABLES).read_text()) == kept
+    good = {"gate": 4, "tools": {"Read": {"fields": {"path": {"rules": [{"allow": {"expr": "value == 'a.py'"}}]}}}}}
+    (home / ".splabs-gate" / "tables" / "claude_code.json").write_text(json.dumps(good))
+    assert L.handle(_event("Read", {"file_path": "a.py"}, proj)) is None
+    assert L.handle(_event("Read", {"file_path": "b.py"}, proj))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert len(json.loads((home / ".splabs-gate" / L.CHECKED_TABLES).read_text())) == len(kept) + 1
+
+
+def test_only_the_newest_checked_tables_are_kept(tmp_path):
+    for i in range(L.CHECKED_KEEP + 5):
+        L._keep_checked(tmp_path, f"h{i}")
+    kept = L._checked(tmp_path)
+    assert len(kept) == L.CHECKED_KEEP and kept[-1] == f"h{L.CHECKED_KEEP + 4}" and "h0" not in kept
+    (tmp_path / L.CHECKED_TABLES).write_text("not json")
+    assert L._checked(tmp_path) == []                             # unreadable: every table is checked again
+
+
+def _hook(home, proj, agent, tool, ti, code=""):
+    env = {**os.environ, "HOME": str(home), "PYTHONPATH": os.pathsep.join([str(ROOT)])}
+    env.pop("SPLABS_GATE_HOME", None)
+    prog = ("import io, json, sys; from splabs_gate import local as L; sys.stdin = io.StringIO(sys.argv[1]); "
+            "L.main(['x', 'hook', '--agent', sys.argv[2]]); " + code)
+    r = subprocess.run([sys.executable, "-c", prog, json.dumps(_event(tool, ti, proj)), agent], capture_output=True,
+                       text=True, env=env, cwd=str(proj), timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_the_cel_parser_is_kept_and_reads_the_same(machine):
+    home, proj = machine
+    _init("enforce")
+    first = _hook(home, proj, "claude-code", "Bash", {"command": "rm -rf ~"})
+    saved = list((home / ".splabs-gate").glob("cel_parser.*.lark"))
+    assert len(saved) == 1
+    assert json.loads(first)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    again = _hook(home, proj, "claude-code", "Bash", {"command": "rm -rf ~"},
+                  "import celpy.celparser as cp; print(cp.CELParser.CEL_PARSER is not None)")
+    assert again.splitlines()[0] == first.strip() and again.splitlines()[-1] == "True"
+    saved[0].write_bytes(b"not a parser")                         # unreadable: built again, same answer
+    assert _hook(home, proj, "claude-code", "Bash", {"command": "rm -rf ~"}).strip() == first.strip()
+
+
+def test_a_tool_without_expressions_does_not_import_cel(machine):
+    home, proj = machine
+    _init("enforce")
+    _hook(home, proj, "openclaw", "memory_search", {"query": "x"})                # checks the table once
+    out = _hook(home, proj, "openclaw", "memory_search", {"query": "x"}, "print('celpy' in sys.modules)")
+    assert out.strip() == "False"
+    out = _hook(home, proj, "openclaw", "exec", {"command": "rm -rf ~"}, "print('celpy' in sys.modules)")
+    assert json.loads(out.splitlines()[0])["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert out.splitlines()[-1] == "True"
 
 
 def test_status_reports_each_agent_and_what_it_cannot_see(three_agents, capsys):
@@ -449,6 +663,22 @@ def test_tools_add_for_one_agent(machine, monkeypatch):
     assert cli.main(["tools", "add", "mcp__fs__read", "--agent", "codex"]) == 0
     assert L.handle(_event("mcp__fs__read", {}, proj), "codex") is None
     assert L.handle(_event("mcp__fs__read", {}, proj), "claude-code") is not None   # the other agents' menus unchanged
+
+
+@pytest.mark.parametrize("name", ["openclaw", "gateway", "plugins", "exec_elevated"])
+def test_tools_add_refuses_the_protected_tools(machine, monkeypatch, name):
+    home, proj = machine
+    _init("enforce")
+    asked = []
+    monkeypatch.setattr(cli, "confirmed_by_person", lambda what: asked.append(what) or True)
+    path = home / ".splabs-gate" / "tables" / L.TABLES["openclaw"]
+    table = json.loads(path.read_text())
+    table["doors"].pop(name, None)                  # even when the person's table no longer lists it
+    path.write_text(json.dumps(table))
+    assert cli.main(["tools", "add", name, "--agent", "openclaw"]) == 1
+    assert asked == [] and name not in json.loads(path.read_text())["doors"]
+    with pytest.raises(P.ProposalError):
+        P.propose("openclaw", [{"op": "open_tool", "tool": name}])
 
 
 def test_the_hook_runs_as_codex_runs_it(machine):

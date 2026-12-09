@@ -1,25 +1,28 @@
-"""Agents that hand work to other agents, behind the gate (engine 2.16.0 and 2.17.0). Standard library only.
+"""Agents that hand work to other agents, behind the gate version 4. Standard library only.
 
-The gate keeps no memory: who handed work to whom is a fact the company's side keeps and sends with every action. This
-module keeps it. A `Conversation` is the record of one agent in one run: its name, its task, the chain of agents above
-it. Nothing of what an agent read or did goes in it (3.0.0: the gate keeps no memory and does not read where a
-value came from). `ChainGate` sends each action to the
-hosted gate with that record (`/manager/action`, the route of the company's sender: the record comes from the
-orchestrator, never from an agent, so it takes a key of scope `sender`).
+The gate keeps no memory and does not read a chain of delegations (the table format of version 4 removed the task
+contract and delegation: `task`, `session`, `chain`). What reaches the rules of an action is the
+action, who acts and the company's records. This module keeps, on the company's side, which agent acts in a run: a
+`Conversation` is one agent of one run (its name, its standing task and the agents above it, kept for the company's
+own use and never sent). `ChainGate` sends each action to the hosted gate on the route of the company's sender
+(`/manager/action`, a key of scope `sender`: who acts comes from the orchestrator, never from an agent), with the
+conversation's agent as `actor`, which the rules read as `principal.actor`.
 
     from splabs_gate.delegation import ChainGate, Conversation
 
     gate = ChainGate(table="office")                         # GATE_URL, GATE_TOKEN (a psa_send_ key)
-    root = Conversation("support", task=TASKS["support"])    # the owner's task for the agent the user talks to
-    d = gate.decide(root, "read_file", {"path": "/data/a.txt"})
-    helper = root.hand_down("helper", TASKS["helper"])       # after gate.decide(root, "handoff", {"agent": "helper"})
-    d = gate.decide(helper, "read_file", {"path": "/etc/passwd"})   # held to what support may do: does not pass
-    ok, why = gate.reply("helper", {"posted": True})         # the reply gate, before the reply reaches support
+    root = Conversation("support", task=TASKS["support"])
+    d = gate.decide(root, "read_file", {"path": "/data/a.txt"})       # decided with actor "support"
+    d = gate.decide(root, "handoff", {"agent": "helper"})            # the handing is an action like any other
+    helper = root.hand_down("helper", TASKS["helper"])               # after the handing passed
+    d = gate.decide(helper, "read_file", {"path": "/etc/passwd"})    # decided with actor "helper"
+    ok, why = gate.reply("helper", {"posted": True})                 # the way back, before the reply reaches support
 
-The rules the gate applies: the agent called holds its own task narrowed by every task above it;
-work is handed only to an agent the task names and never back up the chain; what an agent sends back passes in the
-form the table declares. The tasks are the
-company's: `TASKS` maps each agent to its standing task, the model never writes one.
+What each agent may do is written in the table, on who acts: a CEL condition on `principal.actor` (`args.agent in
+["helper"] && principal.actor == "support"` on the `handoff` tool says who may hand work to whom), or one table per
+agent (`ChainGate(table=...)` per agent). The engine does not narrow an agent's rights by the agents above it, so a
+table that must hold a helper to less than its caller says so for the helper. What an agent sends back passes in the
+form the table declares for it (`/manager/reply`, against that agent's `result`).
 """
 from __future__ import annotations
 
@@ -27,11 +30,12 @@ import os
 import uuid
 from typing import Any, Callable, Optional
 
-from .client import BASE, Decision, GateUnreachable, _urllib_transport
+from .client import BASE, NOT_DECIDED, Decision, GateUnreachable, _urllib_transport, unparsed
 
 
 class Conversation:
-    """The record of one agent in one run: who acts, with which task, under which chain of grants."""
+    """One agent of one run, on the company's side: who acts (`agent`, sent to the gate as `actor`), its standing
+    task and the agents above it (`task`, `chain`: kept for the company's own records; the gate reads neither)."""
 
     def __init__(self, agent: str, task: dict, chain: Optional[list] = None,
                  boundaries: Optional[dict] = None, run: Optional[str] = None):
@@ -43,7 +47,8 @@ class Conversation:
         self.run = run or f"run-{uuid.uuid4().hex[:12]}"
 
     def record(self) -> dict:
-        """The conversation's record as the gate reads it (`session` in the objects of an action)."""
+        """The conversation's record, for the company's own log. It is not sent: the gate version 4 reads no task and
+        no chain."""
         r = {"agent": self.agent, "task": self.task, "chain": self.chain}
         if self.boundaries:
             r["boundaries"] = self.boundaries
@@ -57,8 +62,8 @@ class Conversation:
 
 
 class ChainGate:
-    """The hosted gate for actions of a delegation chain. `decide` sends the action with its conversation's record;
-    if the gate cannot be reached the action does not pass."""
+    """The hosted gate for the actions of agents that hand work to each other. `decide` sends the action with who
+    acts (the conversation's agent); if the gate cannot be reached the action does not pass."""
 
     def __init__(self, table: Optional[str] = None, url: Optional[str] = None, token: Optional[str] = None,
                  timeout: float = 10.0, transport: Optional[Callable[[str, dict], tuple[int, Any]]] = None):
@@ -69,8 +74,12 @@ class ChainGate:
                                                     token or os.environ.get("GATE_TOKEN", ""), timeout)
 
     def decide(self, conv: Conversation, tool: str, args: dict, objects: Optional[dict] = None) -> Decision:
+        """`objects`: what else the company's side sends for the rules (`record`, `clock`, `day`, `listed`, ...; see
+        `/manager/action`). Who acts is the conversation's agent unless `objects` names an `actor` itself."""
+        if unparsed(args):
+            return Decision(False, NOT_DECIDED, "unparsed")
         body = {"table": self.table, "session": conv.run, "agent": conv.agent, "tool": tool, "args": args or {},
-                "objects": {**(objects or {}), "session": conv.record()}}
+                "objects": {"actor": conv.agent, **(objects or {})}}
         try:
             status, r = self._send(f"{BASE}/action", body)
         except GateUnreachable as e:
