@@ -187,6 +187,8 @@ def decide(table, action, view, state=None, translation=None, checked=False):
         rec["reads"] = {"before": dict(seen.reads)}
     if principal is not None:                            # who acted, as the company's side said: a trial reads it again
         rec["reads"] = {**rec["reads"], "principal": principal}
+    if got.get("last_good"):                             # the watched values the rules read (4.7.0): kept with the
+        rec["reads"] = {**rec["reads"], "last_good": got["last_good"]}       # answer, never read to decide
     if got["outcome"] == "pass" and got.get("opening") == "once" and key in g.opened:
         g.opened.remove(key)                     # held by this answer until it runs or is given back
         g.held[key] = g.openers.pop(key, "owner")
@@ -195,6 +197,16 @@ def decide(table, action, view, state=None, translation=None, checked=False):
     if translation is not None:                          # decides it again in that state
         rec["tool"] = tool
     return rec, _state(g)
+
+
+def last_good_now(table, tool, args, view):
+    """The watched values of an action as they are now (`last_good`, 4.7.0), for a person who opens it: {"key",
+    "values"} or None. No decision is taken and nothing is recorded."""
+    try:
+        plain, principal = _split(args if isinstance(args, dict) else {})
+        return _gate(table, None).last_good_now(str(tool), plain, view, principal)
+    except Exception:  # noqa: BLE001  a table that cannot be read, a system that does not answer: nothing to keep
+        return None
 
 
 def ran(table, rec, view, state=None, result=None):

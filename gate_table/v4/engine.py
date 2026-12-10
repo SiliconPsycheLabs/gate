@@ -122,7 +122,8 @@ OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in", "min"
 TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "about", "every_value", "results", "plans",
               "openings_expire_minutes", "watch", "undo_within_minutes"}
 TOOL_KEYS = {"fields", "requires", "present_one_of", "ask", "closed", "about", "bind", "conditions", "opened_by", "reply",
-             "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo"}
+             "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo",
+             "last_good"}
 RESERVED = {"value", "args", "principal", "now", "result", "actions"}       # the names an expression reads besides the bound records
 REQUIRE_KEYS = {"record", "key", "field", "rules", "case", "about", "else"}
 WORDS = ("allow", "deny", "ask")
@@ -223,6 +224,8 @@ def problems(table) -> list[str]:
             why = _cel_error(c["expr"])
             if why:
                 out.append(f"{at}: not an expression the gate reads ({why})")
+        if "last_good" in tool:
+            _last_good_problems(tool["last_good"], f"{tname}, last_good", out)
         for i, r in enumerate(tool.get("requires") or [], 1):
             at = f"{tname}, requires {i}"
             if not isinstance(r, dict) or set(r) - REQUIRE_KEYS or not all(isinstance(r.get(k), str) and r[k].strip()
@@ -389,6 +392,36 @@ def undo_terms(table, tool):
     within = u.get("within_minutes", (table or {}).get("undo_within_minutes"))
     return {"declared": True, "none": "", "within_minutes": within if isinstance(within, int) and not isinstance(within, bool) else None,
             "second_person": u.get("second_person") is True, "about": u.get("about", "")}
+
+
+def last_good_key(table, tool, args):
+    """The key a tool's `last_good` declares, computed on the action's fields alone; None when there is none. A
+    caller that hands the rules the record of that key (through the view) asks this before the decision."""
+    tdef = ((table or {}).get("tools") or {}).get(tool)
+    lg = tdef.get("last_good") if isinstance(tdef, dict) else None
+    if not isinstance(lg, dict) or not isinstance(lg.get("key"), str) or not isinstance(args, dict):
+        return None
+    try:
+        k = _plain_cel(_cel(lg["key"]).evaluate({"args": _to_cel(args)}))
+    except Exception:  # noqa: BLE001  a key that reads anything but the action's fields names nothing
+        return None
+    return k if isinstance(k, (str, int)) and not isinstance(k, bool) else None
+
+
+def _last_good_problems(lg, at, out):
+    """`last_good` (4.7.0): what a tool's owner watches from one run to the next. {"key": an expression on the
+    action's fields saying what the run is about (a supplier, a service), "values": {name: expression}}, the values
+    read as a condition reads (the action's fields and the tool's bound records). The gate reports them with its
+    answer and never reads them to decide."""
+    if not isinstance(lg, dict) or set(lg) - {"key", "values", "about"} or not isinstance(lg.get("key"), str) \
+            or not isinstance(lg.get("values"), dict) or not lg["values"] \
+            or not all(isinstance(n, str) and n.isidentifier() and isinstance(x, str) for n, x in lg["values"].items()):
+        out.append(f'{at}: {{"key": an expression on the action\'s fields, "values": {{name: expression}}}}')
+        return
+    for what, expr in [("key", lg["key"])] + sorted(lg["values"].items()):
+        why = _cel_error(expr)
+        if why:
+            out.append(f"{at}, {what}: not an expression the gate reads ({why})")
 
 
 def _conditions(conds, where, out):
@@ -777,7 +810,46 @@ class Gate:
             self._watch.update(tdef["watch"])
         if self._watch:
             got = {**got, "watch": sorted(self._watch)}
+        if isinstance(tdef, dict) and tdef.get("last_good") and got["outcome"] != "nopass" and "opening" not in got:
+            seen = self._last_good(tool, args)           # reported with the answer; the outcome is already taken
+            if seen is not None:
+                got = {**got, "last_good": seen}
         return got
+
+    def last_good_key(self, tool, args):
+        """What a run of this tool is about, for the record of its last run that went through (`last_good`, 4.7.0):
+        the declared key, computed on the action's fields alone. None when the tool declares none or the key cannot be
+        read. Nothing is decided here: the caller uses it to find the record it hands the rules through the view."""
+        return last_good_key(self.t, tool, args)
+
+    def last_good_now(self, tool, args, view=None, principal=None):
+        """The watched values of an action as the company's system holds them now, with no decision taken: what a
+        person who opens the action is confirming. None when the tool declares nothing or a value cannot be read."""
+        tdef = self.t["tools"].get(tool)
+        if not isinstance(tdef, dict) or not tdef.get("last_good") or not isinstance(args, dict):
+            return None
+        self._view, self._principal, self._act, self._tdef, self._result = view, principal, None, tdef, _NONE
+        self._args = args
+        return self._last_good(tool, args)
+
+    def _last_good(self, tool, args):
+        """{"key", "values"}: the watched values of this action as the rules read them (the action's fields, the
+        records bound for the conditions). None when one of them cannot be read: a run that does not carry what is
+        watched says nothing about it."""
+        key = self.last_good_key(tool, args)
+        if key is None:
+            return None
+        import json
+        values = {}
+        try:
+            act = self._activation()
+            for name, expr in self._tdef["last_good"]["values"].items():
+                v = _plain_cel(_cel(expr).evaluate(act))
+                json.dumps(v)                            # a value the log can keep
+                values[name] = v
+        except Exception:  # noqa: BLE001
+            return None
+        return {"key": key, "values": values}
 
     def _answer(self, tool, args, view=None, principal=None):
         import json
@@ -1262,6 +1334,22 @@ def _from_cel(x):
         if isinstance(x, t):
             return t(x)
     return None if x is None else str(x)
+
+
+def _plain_cel(x):
+    """A CEL value back to plain JSON values, maps and lists included (the watched values of `last_good`)."""
+    if x is None:
+        return None
+    if isinstance(x, bool) or type(x).__name__ == "BoolType":
+        return bool(x)
+    if isinstance(x, dict):
+        return {str(_plain_cel(k)): _plain_cel(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_plain_cel(v) for v in x]
+    for t in (str, int, float):
+        if isinstance(x, t):
+            return t(x)
+    return str(x)
 
 
 def _format(fmt, v):

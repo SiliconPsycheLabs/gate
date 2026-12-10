@@ -81,9 +81,13 @@ def anchor_message(a: dict) -> bytes:
 
 
 def anchor_leaf(a: dict) -> str:
-    """The leaf of a signed head in the hour's tree: its fields and its signature."""
-    return sha(canon({"account": str(a["account"]), "seq": int(a["seq"]), "hash": a["hash"], "at": stamp(a["at"]),
-                      "key_id": a["key_id"], "signature": a["signature"]}))
+    """The leaf of a signed head in the hour's tree: its fields and its signature, and its second, post-quantum
+    signature when the head carries one (heads signed before 2026-12-10 carry none, and their leaf is unchanged)."""
+    leaf = {"account": str(a["account"]), "seq": int(a["seq"]), "hash": a["hash"], "at": stamp(a["at"]),
+            "key_id": a["key_id"], "signature": a["signature"]}
+    if a.get("pq_signature"):
+        leaf.update(pq_key_id=a["pq_key_id"], pq_signature=a["pq_signature"])
+    return sha(canon(leaf))
 
 
 def merkle(leaves: list[str]) -> tuple[str, list[list]]:
@@ -130,13 +134,33 @@ def check_signature(public_key_b64: str, message: bytes, signature_b64: str):
         return False
 
 
+PQ_ALGORITHM = "ML-DSA-65"        # FIPS 204; the second signature of a head, beside Ed25519
+
+
+def check_pq_signature(public_key_b64: str, message: bytes, signature_b64: str):
+    """The second signature of a head (ML-DSA-65, FIPS 204). True or False; None when the installed `cryptography`
+    package cannot check it (ML-DSA needs version 50 or later)."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    except ImportError:
+        return None
+    try:
+        MLDSA65PublicKey.from_public_bytes(base64.b64decode(public_key_b64)).verify(base64.b64decode(signature_b64), message)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
 def verify(entries: list[dict], actions: dict | None = None, anchors: list[dict] | None = None,
            keys: dict | None = None, start: dict | None = None, additions: dict | None = None) -> dict:
     """Check one account's chain. `entries` in `seq` order; `actions` the action rows by id (as the export gives them),
     to check that each matches the body its entry sealed; `anchors` and `keys` (key id to public key) to check the
     signed heads; `start` the checkpoint the chain resumes from after retention (`seq` and `hash` of the last entry
     removed); `additions` (action id to what it read first and last) when the entries given are not the whole chain.
-    An action row that carries `reads_first` (as an export gives it) is checked against it. Returns {"ok", "entries", "first", "last", "problems": [...], "anchors_checked", "rows_checked"}."""
+    An action row that carries `reads_first` (as an export gives it) is checked against it. Returns {"ok", "entries", "first", "last", "problems": [...], "anchors_checked", "pq_anchors_checked", "pq_anchors_not_checked", "rows_checked"}:
+    the last two count the heads whose post-quantum signature was checked, and those that carry one this machine's
+    library could not check."""
     problems: list[str] = []
     prev = start["hash"] if start else ZERO
     want = int(start["seq"]) + 1 if start else (int(entries[0]["seq"]) if entries else 0)
@@ -174,7 +198,7 @@ def verify(entries: list[dict], actions: dict | None = None, anchors: list[dict]
         prev, want = e["hash"], seq + 1
         if len(problems) > 50:
             break
-    checked = 0
+    checked = pq_checked = pq_unread = 0
     end = int(entries[-1]["seq"]) if entries else None
     for a in anchors or []:
         seq = int(a["seq"])
@@ -194,11 +218,24 @@ def verify(entries: list[dict], actions: dict | None = None, anchors: list[dict]
             problems.append(f"anchor at entry {seq}: the signature does not match")
         elif ok:
             checked += 1
+        if a.get("pq_signature"):
+            pq = (keys or {}).get(a.get("pq_key_id"))
+            if pq is None:
+                problems.append(f"anchor at entry {seq}: unknown post-quantum key {a.get('pq_key_id')}")
+                continue
+            ok = check_pq_signature(pq, anchor_message(a), a["pq_signature"])
+            if ok is False:
+                problems.append(f"anchor at entry {seq}: the post-quantum signature does not match")
+            elif ok:
+                pq_checked += 1
+            else:
+                pq_unread += 1
     rows = sum(1 for e in entries if e["kind"] == "action" and actions is not None
                and (e["ref"] in actions or str(e["ref"]) in actions))
     return {"ok": not problems, "entries": len(entries),
             "first": stamp(entries[0]["at"]) if entries else None, "last": stamp(entries[-1]["at"]) if entries else None,
-            "problems": problems, "anchors_checked": checked, "rows_checked": rows}
+            "problems": problems, "anchors_checked": checked, "pq_anchors_checked": pq_checked,
+            "pq_anchors_not_checked": pq_unread, "rows_checked": rows}
 
 
 def read_export(lines) -> dict:
@@ -241,7 +278,10 @@ def main(argv=None) -> int:
         r = verify(d["entries"], d["actions"], d["anchors"], keys, d["start"])
         if r["ok"]:
             print(f"{account}: verified, {r['entries']} entries, from {r['first']} to {r['last']}, "
-                  f"{r['rows_checked']} action rows, {r['anchors_checked']} signed anchors")
+                  f"{r['rows_checked']} action rows, {r['anchors_checked']} signed anchors"
+                  + (f", {r['pq_anchors_checked']} with their post-quantum signature" if r["pq_anchors_checked"] else "")
+                  + (f" ({r['pq_anchors_not_checked']} post-quantum signatures not checked: this machine's "
+                     f"cryptography package has no ML-DSA)" if r["pq_anchors_not_checked"] else ""))
         else:
             bad += 1
             print(f"{account}: NOT verified")

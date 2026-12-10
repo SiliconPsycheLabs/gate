@@ -7,4 +7,4 @@
     why, state = close(table, tool, fields, by, state)
     rec = result(table, rec, value, view)
 """
-from .manager_v4 import close, decide, open_once, ran, release, result, translate  # noqa: F401
+from .manager_v4 import close, decide, last_good_now, open_once, ran, release, result, translate  # noqa: F401
