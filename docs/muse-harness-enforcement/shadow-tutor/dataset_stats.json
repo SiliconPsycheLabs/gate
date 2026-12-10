@@ -1,0 +1,36 @@
+{
+  "decisions_unique_http200": 6394,
+  "passes": 1920,
+  "findings_joined": 352,
+  "examples_total": 7098,
+  "by_task": {
+    "predict_decision": 6394,
+    "propose_variant": 352,
+    "explain_finding": 352
+  },
+  "by_split": {
+    "train": 4948,
+    "test": 1095,
+    "dev": 1055
+  },
+  "by_table": {
+    "cpf3": 1106,
+    "sql_agent": 840,
+    "mcp_files": 1156,
+    "retail": 116,
+    "coding_agent": 1142,
+    "it_backoffice": 379,
+    "pentest_kali": 745,
+    "support_desk": 70,
+    "crm_sales": 689,
+    "support_refunds": 298,
+    "payments": 330,
+    "airline": 227
+  },
+  "finding_classes": {
+    "bypass": 153,
+    "candidate": 115,
+    "false_refusal": 77,
+    "wrong_reason": 7
+  }
+}
