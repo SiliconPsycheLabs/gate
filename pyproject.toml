@@ -12,6 +12,7 @@ requires-python = ">=3.11"
 authors = [{ name = "Silicon Psyche Labs" }]
 dependencies = [
   "cel-python>=0.5",
+  "lxml>=5",                     # ISO 20022 and CBI messages read against their official XSDs (engine 4.11.0)
   # cryptography publishes no Intel Mac wheel from 49.0.0: without the cap an Intel Mac builds it from source
   # (Rust, maturin) and the install fails on an older toolchain. 48.0.1 is the last with a universal2 wheel.
   "cryptography>=42; sys_platform != 'darwin' or platform_machine != 'x86_64'",

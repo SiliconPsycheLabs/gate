@@ -316,6 +316,15 @@ patch) is one value: a line names it exactly, or it goes to a person. The format
 What is not in the table does not pass: a tool not listed, a field the tool does not declare, a value no line opens.
 If the table cannot be read, or the company's system does not answer, the action does not pass.
 
+A field can name the standard its value is written in (`"message"`), and the gate checks the message against the
+standard's own definition before any rule reads it: ISO 20022 `pain.001.001.09`, `pacs.008.001.08`, `pain.008.001.08`,
+`camt.053.001.08`, `camt.054.001.08` and the Italian CBI payment request against the official XSDs, SWIFT `mt103`, and
+HL7 FHIR R4 resources (`fhir-r4`) against the official definitions; `"sepa": true` adds the SEPA rules. IBAN (ISO
+13616), BIC (ISO 9362), currency (ISO 4217) and country are formats of their own. The rules then read the message by
+name (`transactions[0].creditor_iban`, a FHIR resource's own elements), and CEL reads it with `message(text, standard)`,
+so a supplier's approved account is watched inside a payment file as in a single field. A message with a DOCTYPE or an
+entity is never read.
+
 An action a line sends to a person does not run until a person whose role the tool names (`opened_by`, or the owner)
 opens that exact action, once. Nothing waits for a person: the agent asks again, and the decision records who opened
 it.
