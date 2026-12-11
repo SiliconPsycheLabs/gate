@@ -43,9 +43,18 @@ wins). A value is never changed: `src/../.env` is the string it is, `..` include
 Format checks (increment 3), keys of a field beside its rules, read and never changing the value: `type` (string,
 number, integer, boolean, null, object, or a list of them), `min_length` and `max_length`, `pattern` (a regular
 expression, as the vendor's document gives it, searched in the value), `as_integer` (whole number written in digits,
-`{"min": n, "max": n}`), `format` (date, date-time, email, uuid), `list` (a list value is accepted only with
+`{"min": n, "max": n}`), `format` (date, date-time, email, uuid; iban, bic, currency, country, sepa-text, 4.11.0), `list` (a list value is accepted only with
 `"list": true`, and each element is checked), `present_one_of` (on a tool or an object field: at least one group of
 field names present whole, as `[["authorization"], ["x-auth-email", "x-auth-key"]]`).
+
+Official messages (4.11.0): `message` names the standard a value is written in, and the value passes only when it is a
+valid message of that standard: ISO 20022 `pain.001.001.09`, `pacs.008.001.08`, `pain.008.001.08`, `camt.053.001.08`,
+`camt.054.001.08` and the CBI `CBIPaymentRequest.00.04.00` (against the official XSD, then IBAN, BIC, currency and
+totals), SWIFT `mt103` (blocks, fields, formats), HL7 FHIR R4 `fhir-r4` (the official definitions); `"sepa": true` adds
+the SEPA rules on an ISO 20022 payment. The field's `fields` then read the message as named fields (a payment's
+`transactions` with `creditor_iban`, `amount`, `remittance`; a FHIR resource's own elements), and an expression reads
+them with `message(text, standard)`, so a bind, a condition or `last_good` reads the creditor inside a pain.001 as it
+reads a plain field. The message is read, never changed (messages.py, fhir.py).
 
 Numbers and lists: `minimum`, `maximum`, `exclusive_minimum`, `exclusive_maximum`; `min_items`, `max_items`,
 `unique_items` on a list; `min_keys`, `max_keys` on an object; `multiple_of` on a number; `as_number` (a decimal written in digits, with
@@ -129,11 +138,11 @@ REQUIRE_KEYS = {"record", "key", "field", "rules", "case", "about", "else"}
 WORDS = ("allow", "deny", "ask")
 CHECK_KEYS = {"type", "min_length", "max_length", "pattern", "as_integer", "format", "list", "present_one_of",
               "minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_items", "max_items", "unique_items",
-              "as_number", "min_keys", "max_keys", "multiple_of"}
+              "as_number", "min_keys", "max_keys", "multiple_of", "message", "sepa"}
 FIELD_KEYS = {"rules", "any", "fields", "one_of", "other_keys", "required", "case", "about", "else"} | CHECK_KEYS
 WAYS = ("rules", "any", "fields", "one_of")
 TYPES = {"string": str, "boolean": bool, "object": dict}
-FORMATS = ("date", "date-time", "email", "uuid")
+FORMATS = ("date", "date-time", "email", "uuid", "iban", "bic", "currency", "country", "sepa-text")
 TEXT_OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in")
 
 
@@ -525,6 +534,10 @@ def _checks(f, at, out):
         out.append(f'{at}: "format" is one of {", ".join(FORMATS)}')
     if "list" in f and f["list"] not in (True, False, "only"):
         out.append(f'{at}: "list" is true, false or "only"')
+    if "message" in f and f["message"] not in _msgs().STANDARDS:
+        out.append(f'{at}: "message" is one of {", ".join(_msgs().STANDARDS)}')
+    if "sepa" in f and (not isinstance(f["sepa"], bool) or (f["sepa"] and f.get("message") not in _msgs().SEPA_STANDARDS)):
+        out.append(f'{at}: "sepa" is true or false, on a field whose message is one of {", ".join(_msgs().SEPA_STANDARDS)}')
     for k in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum"):
         if k in f and (isinstance(f[k], bool) or not isinstance(f[k], (int, float))):
             out.append(f'{at}: "{k}" is a number')
@@ -646,6 +659,7 @@ def _cel(expr):
             "upperAscii": lambda x: celpy.celtypes.StringType(str(x).upper()),
             "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))]),
             "flatten": _flatten, "split": _split, "findAll": _find_all, "replace": _replace, "inNet": _in_net, "touchesNet": _touches_net,
+            "message": _message_cel,
             **_NUMBER_OPS})
     return _CEL[expr]
 
@@ -1352,6 +1366,13 @@ class Gate:
         why = self._check(v, f, at)
         if why:
             return why
+        if "message" in f:                              # the message read as named fields; the value is not changed
+            try:
+                view = _msgs().read(f["message"], v, sepa=f.get("sepa", False))
+            except _msgs().Invalid as e:
+                return f"{at}: not a valid {f['message']} message: {e}"
+            if "fields" in f or "one_of" in f:
+                v = view
         if f.get("any") is True:
             return None
         if "fields" in f:
@@ -1513,9 +1534,30 @@ def _plain_cel(x):
     return str(x)
 
 
+def _msgs():
+    """The readers of official messages and of the code lists (4.11.0), loaded when a table names one."""
+    try:
+        from . import messages
+    except ImportError:
+        import messages
+    return messages
+
+
+def _message_cel(text, standard):
+    """`message(text, standard)`: the named fields of a valid message; an invalid one cannot be read (does not pass)."""
+    import celpy
+    m = _msgs()
+    return celpy.json_to_cel(m.read(str(standard), str(text) if isinstance(text, str) else _plain_cel(text)))
+
+
 def _format(fmt, v):
-    """date (YYYY-MM-DD, a real day), date-time (RFC 3339), email (one @, both sides), uuid (8-4-4-4-12 hex)."""
+    """date (YYYY-MM-DD, a real day), date-time (RFC 3339), email (one @, both sides), uuid (8-4-4-4-12 hex); iban
+    (ISO 13616), bic (ISO 9362), currency (ISO 4217), country (ISO 3166-1), sepa-text (the SEPA character set)."""
     import re
+    if fmt in ("iban", "bic", "currency", "country", "sepa-text"):
+        m = _msgs()
+        return {"iban": m.iban_ok, "bic": m.bic_ok, "currency": m.currency_ok, "country": m.country_ok,
+                "sepa-text": m.sepa_text_ok}[fmt](v)
     from datetime import date, datetime
     try:
         if fmt == "date":
