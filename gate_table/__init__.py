@@ -20,4 +20,4 @@ no shell, no query and no path for meaning, keeps no memory and never changes a 
 `__version__` is the version of the engine.
 """
 
-__version__ = "4.7.0"
+__version__ = "4.10.0"

@@ -408,20 +408,67 @@ def last_good_key(table, tool, args):
     return k if isinstance(k, (str, int)) and not isinstance(k, bool) else None
 
 
+KIND_LG = "last_good_"                                  # the approved state is read as the record `last_good_<name>`
+
+
+def last_good_record(table, tool):
+    """The name of the record a tool's runs move (`last_good_<name>`): the tool's own name, or the `record` its
+    `last_good` declares (4.8.0), so that several tools of a table (every payment to a payee, whichever tool makes it)
+    move and read one record. None when the tool declares nothing."""
+    tdef = ((table or {}).get("tools") or {}).get(tool)
+    lg = tdef.get("last_good") if isinstance(tdef, dict) else None
+    if not isinstance(lg, dict):
+        return None
+    name = lg.get("record")
+    return name if isinstance(name, str) and name else tool
+
+
 def _last_good_problems(lg, at, out):
     """`last_good` (4.7.0): what a tool's owner watches from one run to the next. {"key": an expression on the
     action's fields saying what the run is about (a supplier, a service), "values": {name: expression}}, the values
     read as a condition reads (the action's fields and the tool's bound records). The gate reports them with its
-    answer and never reads them to decide."""
-    if not isinstance(lg, dict) or set(lg) - {"key", "values", "about"} or not isinstance(lg.get("key"), str) \
+    answer and never reads them to decide. `record` (4.8.0): the name of a record several tools share; without it, the
+    tool's own name."""
+    if not isinstance(lg, dict) or set(lg) - {"key", "values", "about", "record", "check", "seed", "expires_days"} \
+            or not isinstance(lg.get("key"), str) \
             or not isinstance(lg.get("values"), dict) or not lg["values"] \
-            or not all(isinstance(n, str) and n.isidentifier() and isinstance(x, str) for n, x in lg["values"].items()):
-        out.append(f'{at}: {{"key": an expression on the action\'s fields, "values": {{name: expression}}}}')
+            or not all(isinstance(n, str) and n.isidentifier() and isinstance(x, str) for n, x in lg["values"].items()) \
+            or ("record" in lg and not (isinstance(lg["record"], str) and lg["record"].isidentifier())):
+        out.append(f'{at}: {{"key": an expression on the action\'s fields, "values": {{name: expression}}, '
+                   f'"record": a name (optional)}}')
         return
     for what, expr in [("key", lg["key"])] + sorted(lg["values"].items()):
         why = _cel_error(expr)
         if why:
             out.append(f"{at}, {what}: not an expression the gate reads ({why})")
+    check = lg.get("check", {})
+    if not isinstance(check, dict) or any(n not in lg["values"] or _check_mode(m) is None for n, m in check.items()):
+        out.append(f'{at}, check: {{name of a watched value: "same", "seen" or {{"within": a factor above 1}}}}')
+    seed = lg.get("seed", {})
+    if not isinstance(seed, dict) or any(n not in lg["values"] or not isinstance(x, str) for n, x in seed.items()):
+        out.append(f"{at}, seed: {{name of a watched value: an expression on the company's records}}")
+    else:
+        for n, x in sorted(seed.items()):
+            why = _cel_error(x)
+            if why:
+                out.append(f"{at}, seed {n}: not an expression the gate reads ({why})")
+    e = lg.get("expires_days")
+    if e is not None and (isinstance(e, bool) or not isinstance(e, int) or e < 1):
+        out.append(f"{at}, expires_days: a whole number of days, 1 or more")
+    if (seed or e is not None) and not check:
+        out.append(f"{at}: seed and expires_days go with check")
+
+
+def _check_mode(m):
+    """A value's comparison with its approved state (4.10.0): "same" (equal to the last approved value), "seen" (one
+    of the values approved before; for a list, each of its elements), {"within": f} (a number not above f times the
+    largest approved before). None for anything else."""
+    if m in ("same", "seen"):
+        return m
+    if isinstance(m, dict) and set(m) == {"within"} and isinstance(m["within"], (int, float)) \
+            and not isinstance(m["within"], bool) and m["within"] >= 1:
+        return ("within", float(m["within"]))
+    return None
 
 
 def _conditions(conds, where, out):
@@ -598,7 +645,8 @@ def _cel(expr):
             "lowerAscii": lambda x: celpy.celtypes.StringType(str(x).lower()),     # CEL's string extension
             "upperAscii": lambda x: celpy.celtypes.StringType(str(x).upper()),
             "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))]),
-            "flatten": _flatten, "split": _split, "inNet": _in_net, "touchesNet": _touches_net, **_NUMBER_OPS})
+            "flatten": _flatten, "split": _split, "findAll": _find_all, "replace": _replace, "inNet": _in_net, "touchesNet": _touches_net,
+            **_NUMBER_OPS})
     return _CEL[expr]
 
 
@@ -606,6 +654,31 @@ def _split(s, sep):
     """`text.split(sep)`: the pieces of a text, as CEL's string extension has it (4.5.0)."""
     import celpy
     return celpy.celtypes.ListType([celpy.celtypes.StringType(x) for x in str(s).split(str(sep))])
+
+
+FIND_MAX = 100                                          # values `findAll` gives at most, the first ones in the text
+
+
+def _find_all(s, pattern):
+    """`text.findAll(pattern)`: every piece of the text that the pattern matches, in order, without overlap, the first
+    100 (4.9.0). The pattern is a format the owner writes, as `matches` reads one: the IBANs, web addresses or e-mail
+    addresses written inside a message, so a rule can ask whether each was seen before. Nothing is read for meaning."""
+    import celpy
+    import re
+    out = []
+    for m in re.finditer(str(pattern), str(s)):
+        if m.group(0):
+            out.append(celpy.celtypes.StringType(m.group(0)))
+            if len(out) >= FIND_MAX:
+                break
+    return celpy.celtypes.ListType(out)
+
+
+def _replace(s, old, new):
+    """`text.replace(old, new)`: every `old` in the text written as `new`, as CEL's string extension has it (4.9.0):
+    an IBAN printed in groups (`DE89 3704 ...`) and the same IBAN written whole are one value once the spaces go."""
+    import celpy
+    return celpy.celtypes.StringType(str(s).replace(str(old), str(new)))
 
 
 def _addresses(x):
@@ -811,10 +884,97 @@ class Gate:
         if self._watch:
             got = {**got, "watch": sorted(self._watch)}
         if isinstance(tdef, dict) and tdef.get("last_good") and got["outcome"] != "nopass" and "opening" not in got:
-            seen = self._last_good(tool, args)           # reported with the answer; the outcome is already taken
+            seen = self._last_good(tool, args)           # reported with the answer
             if seen is not None:
                 got = {**got, "last_good": seen}
+            if tdef["last_good"].get("check"):           # the approved state, compared (4.10.0)
+                held = self._approved(tool, tdef["last_good"], seen)
+                if held:
+                    got = {**got, "outcome": "ask", "reason": got["reason"] if got["outcome"] == "ask" else held[0],
+                           "proposed": held[1]}
         return got
+
+    def _carried(self, lg):
+        """{name: value} of the checked values this action carries: a null, an empty text or an empty list carries
+        nothing. None when a value cannot be read at all."""
+        try:
+            act = self._activation()
+            out = {}
+            for n in lg["check"]:
+                v = _plain_cel(_cel(lg["values"][n]).evaluate(act))
+                if v is not None and v != "" and v != []:
+                    out[n] = v
+            return out
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _approved(self, tool, lg, seen):
+        """(reason, the names that differ) when the action is a proposed change of its approved state, else None.
+        The approved state is the record of the last runs that went through (`last_good_<name>`, read through the
+        view like any record), or, before any run, the values `seed` reads from the company's own records (its
+        supplier register, its price list). With neither, the first use is a proposed change. `expires_days`: an
+        approved state with no run that went through in that many days is approved again. Never a refusal."""
+        carried = self._carried(lg)                      # only what the action carries is proposed
+        if carried is None:
+            return (f"{tool}: the watched values cannot be read: a person approves", [])
+        if not carried:                                 # nothing watched in this action: nothing proposed
+            return None
+        if seen is None:                                # no key (an object made by this very action): no approved state
+            return (f"{tool}: no approved state for a new object: a person approves its first values", sorted(carried))
+        name = lg.get("record") or tool
+        try:
+            rec = self._view.record(KIND_LG + name, _from_cel(_to_cel(seen["key"]))) if self._view is not None else None
+        except Exception:  # noqa: BLE001  a record that cannot be read approves nothing
+            rec = None
+        if not isinstance(rec, dict) or not rec.get("last") and not rec.get("known"):
+            rec = None
+            if lg.get("seed"):
+                try:
+                    act = self._activation()
+                    first = {n: _plain_cel(_cel(x).evaluate(act)) for n, x in lg["seed"].items()}
+                    rec = {"last": first, "known": {n: [v] for n, v in first.items()},
+                           "elements": {n: list(v) for n, v in first.items() if isinstance(v, list)}}
+                except Exception:  # noqa: BLE001  no seed for this key: its first use is a proposed change
+                    rec = None
+            if rec is None:
+                return (f"{tool}: no approved state yet for {seen['key']}: a person approves the first one",
+                        sorted(carried))
+        elif lg.get("expires_days") is not None:
+            try:
+                import datetime as dt
+                clock = getattr(self._view, "clock", None)
+                now = dt.datetime.fromisoformat(str(clock()).replace("Z", "+00:00"))
+                at = dt.datetime.fromisoformat(str(rec.get("at")).replace("Z", "+00:00"))
+                old = (now - at).total_seconds() > lg["expires_days"] * 86400
+            except Exception:  # noqa: BLE001  no clock, or no time on the record: the age cannot be read
+                old = True
+            if old:
+                return (f"{tool}: the approved state is more than {lg['expires_days']} days old: a person approves "
+                        "it again", sorted(lg["check"]))
+        differ = []
+        for n, m in sorted(lg["check"].items()):
+            v, mode = seen["values"].get(n), _check_mode(m)
+            if n not in carried:                         # not carried by this action: nothing proposed
+                continue
+            if mode == "same":
+                ok = n in (rec.get("last") or {}) and rec["last"][n] == v
+            elif mode == "seen":
+                if isinstance(v, list):
+                    have = (rec.get("elements") or {}).get(n, [])
+                    ok = all(e in have for e in v)
+                else:
+                    ok = v in ((rec.get("known") or {}).get(n) or [])
+            else:
+                try:
+                    top = max(float(x) for x in (rec.get("known") or {}).get(n) or [] if x is not None)
+                    ok = float(v) <= mode[1] * top
+                except (TypeError, ValueError):          # no approved number, or not a number
+                    ok = False
+            if not ok:
+                differ.append(n)
+        if differ:
+            return (f"{tool}: a proposed change of {', '.join(differ)}: a person approves", differ)
+        return None
 
     def last_good_key(self, tool, args):
         """What a run of this tool is about, for the record of its last run that went through (`last_good`, 4.7.0):
@@ -849,7 +1009,8 @@ class Gate:
                 values[name] = v
         except Exception:  # noqa: BLE001
             return None
-        return {"key": key, "values": values}
+        lg = self._tdef["last_good"]
+        return {"key": key, "values": values, **({"record": lg["record"]} if lg.get("record") else {})}
 
     def _answer(self, tool, args, view=None, principal=None):
         import json
