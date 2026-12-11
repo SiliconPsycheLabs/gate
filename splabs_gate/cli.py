@@ -14,6 +14,7 @@
     splabs-gate team [init|check]    the team's rules in the repository (.splabs-gate/team.json), which only tighten
     splabs-gate report [--days 7]    what passed, was stopped and was asked, per agent; also as a page (report.html)
     splabs-gate share [on|off|preview|send]   send the log to your own hosted account: off unless you turn it on
+    splabs-gate otel [on|off|preview|send]    send the decisions to an OpenTelemetry receiver: off unless you turn it on
 
 Everything is decided on this machine (`splabs_gate.local`): no server, no key, no network. Nothing is sent anywhere.
 
@@ -45,6 +46,7 @@ from pathlib import Path
 from . import local as L
 from . import packs as K
 from . import proposals as P
+from . import otel as OT
 from . import share as SH
 
 AGENT_DIRS = {"claude-code": ".claude", "codex": ".codex", "openclaw": ".openclaw"}
@@ -1001,6 +1003,62 @@ def cmd_share(args) -> int:
     return 0
 
 
+def cmd_otel(args) -> int:
+    st = OT.state()
+    if args.action == "status":
+        if st.get("enabled"):
+            print(f"The OpenTelemetry export is ON since {st.get('consented_at')}: the {st.get('source', 'local')} "
+                  f"decisions to {OT.logs_url(st['endpoint'])} ({'with' if st.get('include_args', True) else 'without'} "
+                  "arguments). `splabs-gate otel send` sends what is waiting, `splabs-gate otel off` stops.")
+        else:
+            print("The OpenTelemetry export is OFF: nothing leaves this machine. `splabs-gate otel preview` shows what "
+                  "would be sent.")
+        return 0
+    if args.action == "off":
+        OT.disable()
+        print("The OpenTelemetry export is off, and its keys are forgotten.")
+        return 0
+    source = "account" if args.account else "local"
+    key = args.key or os.environ.get("SPLABS_GATE_KEY", "")
+    if source == "account" and not key:
+        print("usage: splabs-gate otel on --account --key psa_gate_... [--url https://splabs.io]", file=sys.stderr)
+        return 2
+    if args.action == "preview":
+        for rec in OT.preview(source, include_args=not args.no_args, n=args.n, url=args.url, key=key):
+            print(json.dumps(rec, indent=1, ensure_ascii=False))
+        return 0
+    if args.action == "send":
+        out = OT.send()
+        extra = f", {out['rejected_by_receiver']} refused by the receiver" if out.get("rejected_by_receiver") else ""
+        print(f"Sent {out['sent']} decisions{extra}: {out['status']}")
+        return 0 if out["status"] in ("done",) or out["status"].startswith("more waiting") else 1
+    # on
+    endpoint = args.endpoint or OT.default_endpoint()
+    headers = OT.parse_headers(args.header or [os.environ.get("OTEL_EXPORTER_OTLP_HEADERS", "")])
+    where = f"your account at {args.url}" if source == "account" else "this machine's log"
+    print(f"Turning the export on sends, from now on, each decision of {where} to the OpenTelemetry receiver at "
+          f"{OT.logs_url(endpoint)}, as a log record, when you run `splabs-gate otel send`. Per decision: the agent, "
+          f"the tool, the outcome, the rule and its reason, the table and its version, a session id, the time"
+          f"{', and the call as the log keeps it (secrets redacted)' if not args.no_args else ''}. Your home folder is "
+          "written ~. Examples:")
+    try:
+        for rec in OT.preview(source, include_args=not args.no_args, n=2, url=args.url, key=key):
+            print(json.dumps(rec, indent=1, ensure_ascii=False))
+    except RuntimeError as e:
+        print(f"Not turned on: {e}", file=sys.stderr)
+        return 1
+    ok, why = OT.check_endpoint(endpoint, headers)
+    if not ok:
+        print(f"Not turned on: {why}", file=sys.stderr)
+        return 1
+    if not confirmed_by_person(f"Send your agents' decisions to the OpenTelemetry receiver at {OT.logs_url(endpoint)}"):
+        print("The export stays off.")
+        return 1
+    OT.enable(endpoint, headers, include_args=not args.no_args, source=source, url=args.url, key=key)
+    print("The export is on. Send what is waiting with `splabs-gate otel send` (the hook itself never sends).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="splabs-gate", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1046,6 +1104,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--no-args", action="store_true", help="leave the calls' arguments out")
     s.add_argument("-n", type=int, default=3)
     s.set_defaults(fn=cmd_share)
+    s = sub.add_parser("otel", help="send the decisions to an OpenTelemetry receiver (off unless you turn it on)")
+    s.add_argument("action", nargs="?", choices=["status", "on", "off", "preview", "send"], default="status")
+    s.add_argument("--endpoint", default="", help="the receiver, e.g. http://localhost:4318 (default: OTEL_EXPORTER_OTLP_ENDPOINT)")
+    s.add_argument("--header", action="append", help="key=value sent with each request (default: OTEL_EXPORTER_OTLP_HEADERS)")
+    s.add_argument("--account", action="store_true", help="send the hosted account's tape instead of this machine's log")
+    s.add_argument("--key", default="")
+    s.add_argument("--url", default="https://splabs.io")
+    s.add_argument("--no-args", action="store_true", help="leave the calls' arguments out")
+    s.add_argument("-n", type=int, default=3)
+    s.set_defaults(fn=cmd_otel)
     s = sub.add_parser("report", help="counts per agent, and report.html")
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--json", action="store_true")

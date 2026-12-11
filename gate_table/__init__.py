@@ -14,6 +14,7 @@ no shell, no query and no path for meaning, keeps no memory and never changes a 
     trial.py             a table tried on recorded actions
     view.py              how the gate reads the company's system: a connector, or the objects sent with an action
     validate.py          whether a document is a table of the gate version 4
+    risk.py              what a table leaves open, with a level by a fixed rule; never part of a decision
     shape.py             the shape of an action, for the log
     redact.py            credentials taken out of what is stored about an action (the log), never out of the decision
 
