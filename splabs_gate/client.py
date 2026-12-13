@@ -98,12 +98,27 @@ class Decision:
         return f" [gate ref {self.ref}]" if self.ref else ""
 
 
-def _urllib_transport(url: str, token: str, timeout: float):
+def current_traceparent() -> str:
+    """The W3C traceparent of the current OpenTelemetry span, or "" (no OpenTelemetry API, no valid span)."""
+    try:
+        from opentelemetry import trace
+    except ImportError:
+        return ""
+    ctx = trace.get_current_span().get_span_context()
+    if not ctx.is_valid:
+        return ""
+    return f"00-{ctx.trace_id:032x}-{ctx.span_id:016x}-{int(ctx.trace_flags):02x}"
+
+
+def _urllib_transport(url: str, token, timeout: float):
+    """`token` is a key, or a function giving a fresh token on each call: a short-lived token of the company's identity
+    provider (OIDC / JWT), which the function asks again when the one it holds is about to expire."""
     ctx = ssl.create_default_context()
 
     def send(path: str, body: dict) -> tuple[int, Any]:
+        bearer = token() if callable(token) else token
         req = urllib.request.Request(url.rstrip("/") + path, json.dumps(body).encode(), method="POST",
-                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                                     headers={"Authorization": f"Bearer {bearer}", "Content-Type": "application/json",
                                               "User-Agent": "splabs-gate-sdk"})
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
@@ -121,7 +136,7 @@ def _urllib_transport(url: str, token: str, timeout: float):
 
 class Gate:
     def __init__(self, table: Optional[str] = None, session: Optional[str] = None, agent: Optional[str] = None,
-                 url: Optional[str] = None, token: Optional[str] = None, timeout: float = 10.0,
+                 url: Optional[str] = None, token=None, timeout: float = 10.0,
                  fail_closed: bool = True, transport: Optional[Callable[[str, dict], tuple[int, Any]]] = None,
                  principal: Optional[dict] = None, run: Optional[str] = None, agent_key: Optional[str] = None):
         self.table = table or os.environ.get("GATE_TABLE", "")
@@ -138,8 +153,11 @@ class Gate:
         self._send = transport or _urllib_transport(url or os.environ.get("GATE_URL", "https://splabs.io"),
                                                     agent_key or token or os.environ.get("GATE_TOKEN", ""), timeout)
 
-    def decide(self, tool: str, args: dict, principal: Optional[dict] = None) -> Decision:
-        """One action, before it runs. `principal` is kept for callers of engine 2.13.0 and is not sent (NOT_SENT)."""
+    def decide(self, tool: str, args: dict, principal: Optional[dict] = None, traceparent: Optional[str] = None) -> Decision:
+        """One action, before it runs. `principal` is kept for callers of engine 2.13.0 and is not sent (NOT_SENT).
+        `traceparent`: the W3C trace context of the agent's step; when not given, the current OpenTelemetry span's,
+        if the OpenTelemetry API is installed and a span is recording. It joins the decision to the agent framework's
+        trace outside the gate and never changes the answer."""
         if principal is not None:
             warnings.warn(NOT_SENT, stacklevel=2)
         if unparsed(args):
@@ -150,6 +168,9 @@ class Gate:
             del body["table"]
         if self.run:
             body["run"] = self.run
+        tp = traceparent or current_traceparent()
+        if tp:
+            body["traceparent"] = tp
         try:
             status, r = self._send(f"{BASE}/decide", body)
         except GateUnreachable as e:

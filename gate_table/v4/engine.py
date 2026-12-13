@@ -108,6 +108,17 @@ The way back and the action made of several:
   then the table's `plans` conditions (CEL over `actions`); one action that does not pass stops the plan, an ask anywhere sends the whole plan
   to a person, a person's yes opens that exact plan (`open_plan_once`) until it runs (`ran_plan`).
 
+A person's standing yes and a person's own hands (4.12.0):
+- the table's `approvals`: `[{"tool", "fields": {name: value}, "approved_by", "approved_at", "until", "about"}]`, the
+  lines a person's answer to a request writes ("always", or "until" a date-time of ISO 8601). An action of that tool
+  whose fields hold all those values, and that would go to a person (an `ask` line, a tool's `ask`, a condition with
+  `ask`, a change of its approved state), passes; a `deny` still wins. `until` is read on the company's clock; with no
+  clock an approval with an end is not in force. The answer names the approval (`approval`, its number) and what it
+  lifted (`asked`). Lines of the published table, with its version: the gate remembers nothing.
+- a tool's `handoff` (a text): a person does the action, the agent never does. After the tool's checks (a `deny` still
+  wins) every action goes to a person (`"outcome": "ask"`, `"handoff": true`); no opening and no approval lets it
+  through, so a value only a person holds (a credential) never reaches the agent.
+
 Sequences and the return channel (increment 2):
 - a line may say `ask` instead of `allow` or `deny`: the action goes to a person. A `deny` anywhere in the action wins
   over an `ask`; an `ask` wins over a pass.
@@ -129,11 +140,12 @@ import re
 
 OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in", "min", "max", "expr")
 TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "about", "every_value", "results", "plans",
-              "openings_expire_minutes", "watch", "undo_within_minutes"}
+              "openings_expire_minutes", "watch", "undo_within_minutes", "approvals"}
 TOOL_KEYS = {"fields", "requires", "present_one_of", "ask", "closed", "about", "bind", "conditions", "opened_by", "reply",
              "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo",
-             "last_good"}
-RESERVED = {"value", "args", "principal", "now", "result", "actions"}       # the names an expression reads besides the bound records
+             "last_good", "handoff"}
+APPROVAL_KEYS = {"tool", "fields", "approved_by", "approved_at", "until", "about"}
+RESERVED = {"value", "args", "principal", "now", "today", "result", "actions"}       # the names an expression reads besides the bound records
 REQUIRE_KEYS = {"record", "key", "field", "rules", "case", "about", "else"}
 WORDS = ("allow", "deny", "ask")
 CHECK_KEYS = {"type", "min_length", "max_length", "pattern", "as_integer", "format", "list", "present_one_of",
@@ -167,6 +179,7 @@ def problems(table) -> list[str]:
         if isinstance(tool, dict) and "opening_expires_minutes" in tool and not minutes(tool["opening_expires_minutes"]):
             out.append(f'{tname}: "opening_expires_minutes" is a whole number of minutes above 0')
     cats = _watch_problems(table, out)
+    _approvals_problems(table, out)
     for k in set(table) - TABLE_KEYS:                   # a key written wrong is refused, never ignored
         out.append(f'the table: "{k}" is not a key of a table ({", ".join(sorted(TABLE_KEYS))})')
     if table.get("case", "fold") not in ("fold", "exact"):
@@ -194,7 +207,7 @@ def problems(table) -> list[str]:
         for k in set(tool) - TOOL_KEYS:
             out.append(f'{tname}: "{k}" is not a key of a tool ({", ".join(sorted(TOOL_KEYS))})')
         fields = tool.get("fields", {})
-        for k in ("ask", "closed", "reply"):
+        for k in ("ask", "closed", "reply", "handoff"):
             if k in tool and (not isinstance(tool[k], str) or not tool[k].strip()):
                 out.append(f'{tname}: "{k}" is a text the agent reads, not empty')
         if "opened_by" in tool and (not isinstance(tool["opened_by"], list) or not tool["opened_by"]
@@ -285,6 +298,55 @@ def problems(table) -> list[str]:
 # field of the action} or {"value": a value}}}): a person may open that exact inverse action once; the gate runs
 # nothing itself.
 WATCH_NAME = __import__("re").compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def _iso_time(v):
+    """A date-time of ISO 8601 / RFC 3339 with its offset (`2026-12-20T00:00:00Z`), as an aware datetime; else None."""
+    import datetime as dt
+    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)", v):
+        return None
+    try:
+        return dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _approvals_problems(table, out):
+    """`approvals` (4.12.0): the standing yes of a person, written as lines of the table."""
+    if "approvals" not in table:
+        return
+    items, tools = table["approvals"], table.get("tools") if isinstance(table.get("tools"), dict) else {}
+    if not isinstance(items, list):
+        out.append('the table: "approvals" is a list of approvals')
+        return
+    for i, a in enumerate(items, 1):
+        at = f"approval {i}"
+        if not isinstance(a, dict):
+            out.append(f"{at}: an approval is an object")
+            continue
+        for k in set(a) - APPROVAL_KEYS:
+            out.append(f'{at}: "{k}" is not a key of an approval ({", ".join(sorted(APPROVAL_KEYS))})')
+        tdef = tools.get(a.get("tool")) if isinstance(a.get("tool"), str) else None
+        if not isinstance(tdef, dict):
+            out.append(f"{at}: \"tool\" names a tool of the table")
+        elif "handoff" in tdef:
+            out.append(f"{at}: {a['tool']} is done by a person (handoff): no approval lets the agent do it")
+        fields = a.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            out.append(f'{at}: "fields" names at least one field of the action with its value')
+        elif isinstance(tdef, dict):
+            for f in fields:
+                if f not in (tdef.get("fields") or {}):
+                    out.append(f"{at}: {f} is not a field of {a['tool']}")
+        for k in ("approved_by", "approved_at"):
+            if not isinstance(a.get(k), str) or not a.get(k).strip():
+                out.append(f'{at}: "{k}" says who approved and when')
+        if isinstance(a.get("approved_at"), str) and _iso_time(a["approved_at"]) is None:
+            out.append(f'{at}: "approved_at" is a date-time of ISO 8601 with its offset')
+        if "until" in a and _iso_time(a["until"]) is None:
+            out.append(f'{at}: "until" is a date-time of ISO 8601 with its offset (2026-12-20T00:00:00Z)')
+        if "about" in a and not isinstance(a["about"], str):
+            out.append(f'{at}: "about" is a sentence for people')
 
 
 def _watch_problems(table, out):
@@ -890,7 +952,7 @@ class Gate:
         acts (an object the caller gives with the action), read by expressions as `principal`. With `watch` in the
         table, the answer also names the watched categories the action belongs to (`watch`, sorted): the tool's own,
         and those of every line that matched one of its values. They never change the outcome."""
-        self._watch = set()
+        self._watch, self._day = set(), None
         got = self._answer(tool, args, view, principal)
         tdef = self.t["tools"].get(tool)
         if isinstance(tdef, dict) and tdef.get("watch"):
@@ -906,7 +968,33 @@ class Gate:
                 if held:
                     got = {**got, "outcome": "ask", "reason": got["reason"] if got["outcome"] == "ask" else held[0],
                            "proposed": held[1]}
-        return got
+        if got["outcome"] == "ask" and not got.get("handoff") and self.t.get("approvals"):
+            n = self._approval(tool, args)
+            if n is not None:                            # a person's standing yes covers it: a line of the table
+                got = {**{k: v for k, v in got.items() if k not in ("reason", "proposed")}, "outcome": "pass",
+                       "reason": "", "approval": n, "asked": got["reason"]}
+        return _with_day(got, self._day)
+
+    def _approval(self, tool, args):
+        """The number of the first approval in force that covers this action (the same tool, every field of the
+        approval held with the same value), else None. `until` is read on the company's clock; with no clock, an
+        approval with an end is not in force."""
+        if not isinstance(args, dict):
+            return None
+        now = None
+        for i, a in enumerate(self.t["approvals"], 1):
+            if a["tool"] != tool or not all(k in args and args[k] == v for k, v in a["fields"].items()):
+                continue
+            if "until" in a:
+                if now is None:
+                    try:
+                        now = _iso_time(str(self._view.clock()))
+                    except Exception:  # noqa: BLE001  no clock: an approval with an end is not in force
+                        now = False
+                if not now or now >= _iso_time(a["until"]):
+                    continue
+            return i
+        return None
 
     def _carried(self, lg):
         """{name: value} of the checked values this action carries: a null, an empty text or an empty list carries
@@ -1066,6 +1154,8 @@ class Gate:
                     asks.append(why)
                 else:
                     return _no(why)
+        if "handoff" in tdef:                           # a person does it: the agent never does, whatever else asks
+            return {"outcome": "ask", "reason": f"{tool}: {tdef['handoff']}", "handoff": True}
         return {"outcome": "ask", "reason": asks[0]} if asks else {"outcome": "pass", "reason": ""}
 
     def read_all(self, tool, args, view=None, principal=None):
@@ -1092,7 +1182,12 @@ class Gate:
     def answer_result(self, tool, args, result, view=None, principal=None):
         """The way back: what a tool returned, decided with the same language before the model reads it. The
         harness gives the action and its result together, so the gate remembers nothing. {"outcome": "pass" | "nopass" |
-        "ask", "reason", "reply"}: `reply` is what the model reads when the result does not reach it."""
+        "ask", "reason", "reply"}: `reply` is what the model reads when the result does not reach it. With `day`, the
+        company's day a condition read (4.14.0), as `answer` gives it."""
+        self._day = None
+        return _with_day(self._answer_result(tool, args, result, view, principal), self._day)
+
+    def _answer_result(self, tool, args, result, view=None, principal=None):
         self._view, self._principal, self._act, self._result = view, principal, None, result
         tdef = self.t["tools"].get(tool)
         if tdef is None:
@@ -1158,6 +1253,8 @@ class Gate:
                     act["now"] = _to_cel(clock())
             except Exception:  # noqa: BLE001
                 pass
+        day = _today(act, view, self.t.get("plans"))
+        days = [g["day"] for g in each if "day" in g] + ([day] if day is not None else [])
         for c in self.t.get("plans") or []:
             try:
                 got = _cel(c["expr"]).evaluate(act)
@@ -1168,13 +1265,17 @@ class Gate:
                 if c.get("ask"):
                     asks.append(f"plan: {c['else']}")
                 else:
-                    return {"outcome": "nopass", "reason": f"plan: {c['else']}", "actions": each}
-        return {"outcome": "ask" if asks else "pass", "reason": asks[0] if asks else "", "actions": each}
+                    return _with_day({"outcome": "nopass", "reason": f"plan: {c['else']}", "actions": each},
+                                     days[0] if days else None)
+        return _with_day({"outcome": "ask" if asks else "pass", "reason": asks[0] if asks else "", "actions": each},
+                         days[0] if days else None)
 
     def open_plan_once(self, actions, by=None):
         """A person's yes for one exact plan; every tool of it that names roles must name `by` (the owner always may)."""
         import json
         for a in actions:
+            if "handoff" in (self.t["tools"].get(a.get("tool")) or {}):
+                return f"opening refused: an action of {a.get('tool')} is done by a person, never opened for the agent"
             roles = (self.t["tools"].get(a.get("tool")) or {}).get("opened_by")
             if roles and by != "owner" and by not in roles:
                 return f"opening refused: an action of {a.get('tool')} is opened by {', '.join(roles)}"
@@ -1228,6 +1329,9 @@ class Gate:
                     act["now"] = _to_cel(clock())
             except Exception:  # noqa: BLE001
                 pass
+        day = _today(act, self._view, self._tdef)
+        if day is not None:
+            self._day = day
         binds = self._tdef.get("bind") or {}
         for name in bind_order(binds):
             b = binds[name]
@@ -1275,6 +1379,8 @@ class Gate:
         (`by`), a tool without it only by the owner; the owner may always open. None when opened, else the reason."""
         import json
         roles = (self.t["tools"].get(tool) or {}).get("opened_by")
+        if "handoff" in (self.t["tools"].get(tool) or {}):
+            return f"opening refused: an action of {tool} is done by a person, never opened for the agent"
         if by not in (None, "owner") and by not in (roles or []):
             return f"opening refused: an action of {tool} is opened by {', '.join(roles) if roles else 'the owner'}"
         self.opened.append(json.dumps([tool, args], sort_keys=True, default=str))
@@ -1637,6 +1743,53 @@ def _typed(v, t):
             "integer": isinstance(v, int) and not isinstance(v, bool),
             "number": isinstance(v, (int, float)) and not isinstance(v, bool), "object": isinstance(v, dict),
             "array": isinstance(v, list), "null": v is None}.get(t, True)
+
+
+def _today(act, view, part):
+    """`today` (4.13.0): the company's day as its system answers it (`view.day()`, an ISO 8601 date), asked only
+    when an expression reads it. A date the agent wrote (a payment's execution date) is compared with it as text
+    (`t.requested_date >= today`). No answer: an expression reading `today` cannot be read, and the line does not hold.
+    Returns the day read, or None (4.14.0): the answer carries it, so the tape keeps an input of the decision."""
+    import re
+    if not any(re.search(r"\btoday\b", e) for e in _expressions(part)):   # an expression, not a reason's words
+        return None
+    try:
+        day = getattr(view, "day", None)
+        if callable(day):
+            d = day()
+            if d is not None:
+                act["today"] = _to_cel(str(d)[:10])
+                return str(d)[:10]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _with_day(got, day):
+    """The answer, with the company's day a rule read (`day`, 4.14.0): an input of the decision kept on the
+    tape, so a replay on another date gives the same answer. Nothing when no rule read the day; never read to decide."""
+    return {**got, "day": day} if day is not None else got
+
+
+def _expressions(part):
+    """The CEL expressions written in a part of a table: every `expr`, a binding's or a last good's `key`, the values
+    a last good watches or seeds. The words of a reason are not among them."""
+    out = []
+
+    def walk(x, key=None):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in ("expr", "key") and isinstance(v, str):
+                    out.append(v)
+                elif k in ("values", "seed") and isinstance(v, dict):
+                    out.extend(str(e) for e in v.values())
+                else:
+                    walk(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, key)
+    walk(part)
+    return out
 
 
 def _reads_now(part):

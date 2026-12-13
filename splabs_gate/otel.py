@@ -16,7 +16,8 @@ decision; severity INFO when the action passed, WARN when it did not or went to 
 `event.name` = `splabs.gate.decision`; `gen_ai.agent.name`, `gen_ai.tool.name` (the OpenTelemetry GenAI conventions);
 `splabs.gate.outcome`, `.rule`, `.reason`, `.table.name`, `.table.version`, `.session`, `.ref`; for the local log also
 `.mode` and `.answered`, for the tape `.watch`; and `.action`, the call as the log keeps it (secrets already redacted),
-unless `--no-args` leaves it out. The home folder is written `~`. The resource carries `service.name` = `splabs-gate`
+unless `--no-args` leaves it out. A row of the tape whose action carried a W3C `traceparent` is sent with that
+trace's `traceId` and the agent step's `spanId`, so the backend shows the decision inside the agent framework's trace. The home folder is written `~`. The resource carries `service.name` = `splabs-gate`
 and `service.instance.id`, a random id made at consent, never the host name.
 
 The endpoint and its headers (an API key of the backend, if it asks one) are kept in `~/.splabs-gate/otel.json`, readable
@@ -30,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +45,8 @@ BATCH = 500
 PAGES = 50                 # pages of the tape read per send (200 rows each); the rest waits for the next send
 TIMEOUT = 20
 EVENT = "splabs.gate.decision"
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
+_HEX16 = re.compile(r"^[0-9a-f]{16}$")
 
 
 def state_path(base: Path | None = None) -> Path:
@@ -130,6 +134,8 @@ def decision_of_tape(row: dict, include_args: bool = True) -> dict:
                    "splabs.gate.source": row.get("source") or ""}}
     if include_args:
         d["action"] = row.get("action_text") or ""
+    if _HEX32.match(str(row.get("trace_id") or "")) and _HEX16.match(str(row.get("span_id") or "")):
+        d["trace_id"], d["span_id"] = row["trace_id"], row["span_id"]      # the agent framework's trace
     return SH._home_to_tilde(d)
 
 
@@ -142,9 +148,12 @@ def log_record(d: dict) -> dict:
              "splabs.gate.session": d["session"], "splabs.gate.ref": d["ref"], **d.get("extra", {}),
              "splabs.gate.action": d.get("action")}
     body = f"{d['tool']}: {d['outcome']}" + ("" if passed or not d["reason"] else f" ({d['reason']})")
-    return {"timeUnixNano": _nanos(d["ts"]), "observedTimeUnixNano": _nanos(d["ts"]),
-            "severityNumber": 9 if passed else 13, "severityText": "INFO" if passed else "WARN",
-            "body": {"stringValue": body}, "attributes": _attrs(attrs)}
+    rec = {"timeUnixNano": _nanos(d["ts"]), "observedTimeUnixNano": _nanos(d["ts"]),
+           "severityNumber": 9 if passed else 13, "severityText": "INFO" if passed else "WARN",
+           "body": {"stringValue": body}, "attributes": _attrs(attrs)}
+    if d.get("trace_id") and d.get("span_id"):      # the decision inside the agent's own trace, as a child of its step
+        rec["traceId"], rec["spanId"] = d["trace_id"], d["span_id"]
+    return rec
 
 
 def payload(decisions: list[dict], instance: str) -> dict:
