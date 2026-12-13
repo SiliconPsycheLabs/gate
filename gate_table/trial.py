@@ -18,7 +18,7 @@ from .view import SentView
 
 
 def _again(table, door, args, reads, state):
-    view = SentView((reads or {}).get("before") or {})
+    view = SentView(manager_v4.replayed(reads))         # the day a rule read is fed back, not asked again
     args = dict(args) if isinstance(args, dict) else {}
     if isinstance((reads or {}).get("principal"), dict):
         args["_principal"] = reads["principal"]

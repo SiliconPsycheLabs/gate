@@ -49,6 +49,13 @@ class _Recorded:
         self.reads["clock"] = got
         return got
 
+    def day(self):
+        """The company's day, kept for the record like the clock (engine 4.13.0 `today`; it was not passed on, so a
+        line reading `today` never held on the hosted gate)."""
+        got = self.v.day()
+        self.reads["day"] = got
+        return got
+
 
 def _key(tool, args):
     return json.dumps([tool, args], sort_keys=True, default=str)
@@ -142,6 +149,8 @@ def _rule_of(table, tool, got):
     tdef = ((table or {}).get("tools") or {}).get(tool)
     if isinstance(tdef, dict) and "closed" in tdef and why == f"{tool}: {tdef['closed']}":
         return f"{tool}:closed"
+    if isinstance(tdef, dict) and "handoff" in tdef and why == f"{tool}: {tdef['handoff']}":
+        return f"{tool}:handoff"
     if isinstance(tdef, dict) and "ask" in tdef and why == f"{tool}: {tdef['ask']}":
         return f"{tool}:manual"
     if why == f"{tool}: closed by a person":
@@ -185,10 +194,20 @@ def decide(table, action, view, state=None, translation=None, checked=False):
     rec = _record(table, door, plain, got, None)
     if seen is not None and seen.reads:                  # what the company's system answered, where the log reads it
         rec["reads"] = {"before": dict(seen.reads)}
+    if got.get("day") is not None:                       # the company's day a rule read (4.14.0): an input of
+        rec["reads"] = {**rec["reads"], "day": got["day"]}   # the decision, fed back by a replay (`replayed`)
     if principal is not None:                            # who acted, as the company's side said: a trial reads it again
         rec["reads"] = {**rec["reads"], "principal": principal}
     if got.get("last_good"):                             # the watched values the rules read (4.7.0): kept with the
         rec["reads"] = {**rec["reads"], "last_good": got["last_good"]}       # answer, never read to decide
+    if got.get("handoff"):                               # a person does it (4.12.0): never opened for the agent
+        rec["reads"] = {**rec["reads"], "handoff": True}
+        rec["handoff"] = True
+    if got.get("proposed"):                              # the watched values that differ, for the person's card
+        rec["reads"] = {**rec["reads"], "proposed": list(got["proposed"])}
+    if got.get("approval"):                              # a person's standing yes let it through (4.12.0)
+        rec["reads"] = {**rec["reads"], "approval": got["approval"], "asked": got.get("asked", "")}
+        rec["rule"] = f"{door}:approval {got['approval']}"
     if got["outcome"] == "pass" and got.get("opening") == "once" and key in g.opened:
         g.opened.remove(key)                     # held by this answer until it runs or is given back
         g.held[key] = g.openers.pop(key, "owner")
@@ -197,6 +216,18 @@ def decide(table, action, view, state=None, translation=None, checked=False):
     if translation is not None:                          # decides it again in that state
         rec["tool"] = tool
     return rec, _state(g)
+
+
+def replayed(reads):
+    """The objects a replay of a recorded action sends (`view.SentView`): what the company's system answered at the
+    decision, with the day a rule read (4.14.0) when the answers do not already hold it, so a replay on another
+    date gives the same answer. A row with no day kept (decided before 4.14.0, or no rule read the day) replays as it
+    did: a rule that reads the day asks for it."""
+    reads = reads if isinstance(reads, dict) else {}
+    before = dict(reads.get("before") or {}) if isinstance(reads.get("before"), dict) else {}
+    if reads.get("day") is not None and before.get("day") is None:
+        before["day"] = reads["day"]
+    return before
 
 
 def last_good_now(table, tool, args, view):

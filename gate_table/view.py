@@ -271,3 +271,7 @@ class SentView:
 
     def clock(self):
         return self.r["clock"] if "clock" in self.r else self._ask(["clock"], "clock", "")
+
+    def day(self):
+        """The company's day (`today` in an expression, engine 4.13.0): sent as `day`, or asked like the clock."""
+        return self.r["day"] if "day" in self.r else self._ask(["day"], "day", None)

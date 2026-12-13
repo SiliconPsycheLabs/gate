@@ -278,6 +278,18 @@ def _party(el, prefix):
             f"{role}_bic": _txt(el, prefix + "Agt", "FinInstnId", "BICFI") or _txt(el, prefix + "Agt", "FinInstnId", "BIC")}
 
 
+def _ultimate(*els, tag, role):
+    """The ultimate party (`UltmtCdtr`, `UltmtDbtr`) of the first element that names one: its name and its
+    identifier (BIC, LEI or another id, as written). An ultimate party has no account; a rule compares it with the
+    party the money goes to or comes from (4.12.1)."""
+    u = next((x for x in (_kid(e, tag) for e in els) if x is not None), None)
+    ident = None
+    if u is not None:
+        ident = (_txt(u, "Id", "OrgId", "AnyBIC") or _txt(u, "Id", "OrgId", "LEI") or _txt(u, "Id", "OrgId", "Othr", "Id")
+                 or _txt(u, "Id", "PrvtId", "Othr", "Id"))
+    return {f"ultimate_{role}_name": _txt(u, "Nm") if u is not None else None, f"ultimate_{role}_id": ident}
+
+
 def _remittance(tx):
     r = _kid(tx, "RmtInf")
     if r is None:
@@ -323,8 +335,10 @@ def _pain001(body):
                         "requested_date": _txt(p, "ReqdExctnDt", "Dt") or _txt(p, "ReqdExctnDt"),
                         **_party(p, "Dbtr"),
                         "end_to_end_id": _txt(tx, "PmtId", "EndToEndId"), "instruction_id": _txt(tx, "PmtId", "InstrId"),
+                        "uetr": _txt(tx, "PmtId", "UETR"),
                         "amount": n, "currency": ccy, "_amount_text": text,
                         **_party(tx, "Cdtr"),
+                        **_ultimate(tx, tag="UltmtCdtr", role="creditor"), **_ultimate(tx, p, tag="UltmtDbtr", role="debtor"),
                         "charges": _txt(tx, "ChrgBr") or _txt(p, "ChrgBr"),
                         "purpose": _txt(tx, "Purp", "Cd"), "remittance": _remittance(tx)})
         _totals(p, ptx, f"PmtInf {_txt(p, 'PmtInfId')}")
@@ -352,6 +366,7 @@ def _pain008(body):
                         "amount": n, "currency": ccy, "_amount_text": text,
                         "mandate_id": _txt(mandate, "MndtId"), "mandate_signed": _txt(mandate, "DtOfSgntr"),
                         **_party(tx, "Dbtr"),
+                        **_ultimate(tx, p, tag="UltmtCdtr", role="creditor"), **_ultimate(tx, tag="UltmtDbtr", role="debtor"),
                         "remittance": _remittance(tx)})
         _totals(p, ptx, f"PmtInf {_txt(p, 'PmtInfId')}")
         txs += ptx
@@ -373,6 +388,7 @@ def _pacs008(body):
                     "settlement_date": _txt(tx, "IntrBkSttlmDt") or _txt(grp, "IntrBkSttlmDt"),
                     "instructed_amount": inst, "instructed_currency": iccy, "charges": _txt(tx, "ChrgBr"),
                     **_party(tx, "Dbtr"), **_party(tx, "Cdtr"),
+                    **_ultimate(tx, tag="UltmtCdtr", role="creditor"), **_ultimate(tx, tag="UltmtDbtr", role="debtor"),
                     "instructing_agent": _txt(tx, "InstgAgt", "FinInstnId", "BICFI") or _txt(grp, "InstgAgt", "FinInstnId", "BICFI"),
                     "instructed_agent": _txt(tx, "InstdAgt", "FinInstnId", "BICFI") or _txt(grp, "InstdAgt", "FinInstnId", "BICFI"),
                     "remittance": _remittance(tx)})
