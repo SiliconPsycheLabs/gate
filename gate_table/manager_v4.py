@@ -92,13 +92,27 @@ def _split(args):
     return {k: v for k, v in args.items() if k not in RESERVED}, principal
 
 
+def _tool(table, tool):
+    """The tool's entry of the table, or {} when the table or the entry is not an object (a table that cannot be read
+    is recorded as not passing, never as an error)."""
+    tools = table.get("tools") if isinstance(table, dict) else None
+    tdef = tools.get(tool) if isinstance(tools, dict) else None
+    return tdef if isinstance(tdef, dict) else {}
+
+
+def _revision(table):
+    v = table.get("version") if isinstance(table, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
 def _record(table, tool, args, got, state, rule=""):
+    table = table if isinstance(table, dict) else {}
     shape = {"kind": "function", "door": str(tool), "fields": sorted(str(k) for k in args)}
     text = f"{tool}(" + ", ".join(f"{k}={v if isinstance(v, str) else json.dumps(v, default=str)}"
                                    for k, v in args.items()) + ")"
     outcome = "pass" if got["outcome"] == "pass" else "nopass"
     rec = {"door": tool, "args": args, "table": str(table.get("table", "")),
-           "table_version": int(table.get("version", 0) or 0), "opening": got.get("opening", ""),
+           "table_version": _revision(table), "opening": got.get("opening", ""),
            "opened_by": "", "gate_state": state, "outcome": outcome, "reason": got.get("reason", ""),
            "rule": rule or ("" if outcome == "pass" else _rule_of(table, tool, got)),
            "reads": {"before": {}}, "kind": "function", "operation": "", "container": "", "shape": shape,
@@ -107,11 +121,11 @@ def _record(table, tool, args, got, state, rule=""):
     if got.get("watch"):                         # the watched categories the rules gave the action (4.1.0)
         rec["watch"] = list(got["watch"])
     if got["outcome"] == "ask":
-        roles = ((table.get("tools") or {}).get(tool) or {}).get("opened_by")
+        roles = _tool(table, tool).get("opened_by")
         rec["lock"] = ", ".join(roles) if roles else "person"
         rec["ask"] = True
     elif outcome == "nopass":                    # who may open it, as today's record names a lock
-        roles = ((table.get("tools") or {}).get(tool) or {}).get("opened_by")
+        roles = _tool(table, tool).get("opened_by")
         if roles:
             rec["lock"] = ", ".join(roles)
     return rec
@@ -167,9 +181,9 @@ def decide(table, action, view, state=None, translation=None, checked=False):
         g = _gate(table, state, checked)
         before = _state(g)
     except Exception as e:  # noqa: BLE001  a table that cannot be read lets nothing through
-        why = ("the table is not a table of the gate version 4" if (table or {}).get("gate") != 4
+        why = ("the table is not a table of the gate version 4" if not isinstance(table, dict) or table.get("gate") != 4
                else f"the table could not be read: {type(e).__name__}")
-        return _record(table or {}, tool, _split(asked)[0], {"outcome": "nopass", "reason": why}, {}, "table"), dict(state or {})
+        return _record(table, tool, _split(asked)[0], {"outcome": "nopass", "reason": why}, {}, "table"), dict(state or {})
     door, args, why = translate(translation, tool, asked)
     if why:
         return _record(table, tool, _split(asked)[0], {"outcome": "nopass", "reason": why}, _state(g), "translation"), _state(g)
