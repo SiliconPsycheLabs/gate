@@ -143,7 +143,7 @@ One word, one matcher, an optional `case` and an optional `else`:
   nothing else is special), `in` (one of a list), `min` and `max` (numbers), `expr` (CEL, below);
 - the operand: a string, a list of strings (any of them), `{"set": name}` (any element of the table's set), or a list
   mixing them. `equals` and `in` also take a number, true, false or null, equal to the value as itself (`1` is not
-  `true`, `"1"` is not `1`). `{"list": name}`, with `equals` or `in`, is one of the company's own lists, asked of its
+  `true`, `"1"` is not `1`, a number by its value: `100` is `100.0`, engine 4.21.0). `{"list": name}`, with `equals` or `in`, is one of the company's own lists, asked of its
   system. A string is always taken as written: nothing in it is read as a reference;
 - `else`: the fixed reason the line gives when it denies or asks (otherwise "denied by line N").
 

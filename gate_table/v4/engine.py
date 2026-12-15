@@ -31,7 +31,7 @@ A person's opening of one action waits at most `opening_expires_minutes` (on a t
 table) before it is withdrawn; the service keeps that time, the engine decides nothing by it.
 Operators on a line: `equals`, `starts_with`, `ends_with`, `contains`, `wildcard` (`*` is any run of characters),
 `in` (one of a set), `min` and `max` (numbers); `equals` and `in` also take a number, true, false or null, equal
-to the value as itself (`1` is not `true`, `"1"` is not `1`). A key a table, tool, field or line does not know refuses
+to the value as itself (`1` is not `true`, `"1"` is not `1`, a number by its value: `100` is `100.0`, 4.21.0). A key a table, tool, field or line does not know refuses
 the table. An operand is a string, a list of strings (any of them), or
 `{"set": name}` (any element of the named set; sets are defined once and reused by every field that names them); a
 list may mix strings and sets. A string is always taken as written: nothing in it is read as a reference. A list value passes
@@ -259,6 +259,8 @@ def problems(table) -> list[str]:
                 out.append(f'{at}: a requirement names "record" and "key" (a field of the tool), and "field" with '
                            f'"rules" when a field of the record is checked (without them, the record must exist)')
                 continue
+            if r.get("case", "fold") not in ("fold", "exact"):         # read like a line's case (4.21.0)
+                out.append(f'{at}: "case" is "fold" or "exact"')
             if r["key"] not in fields:
                 out.append(f"{at}: the key {r['key']} is not a field of the tool")
             if "else" in r and (not isinstance(r["else"], str) or not r["else"].strip()):
@@ -578,7 +580,7 @@ def _checks(f, at, out):
     """The format checks of a field (the checks of an HTML form and JSON Schema): they read the value, never change it."""
     import re
     t = f.get("type")
-    if t is not None:
+    if "type" in f:                                     # "type": null is refused, never skipped (4.21.0)
         ts = t if isinstance(t, list) else [t]
         if not ts or any(x not in ("string", "number", "integer", "boolean", "null", "object") for x in ts):
             out.append(f'{at}: "type" is string, number, integer, boolean, null or object, or a list of them')
@@ -597,7 +599,7 @@ def _checks(f, at, out):
             out.append(f'{at}: "as_integer" is {{"min": n, "max": n}}, either or both')
     if "format" in f and f["format"] not in FORMATS:
         out.append(f'{at}: "format" is one of {", ".join(FORMATS)}')
-    if "list" in f and f["list"] not in (True, False, "only"):
+    if "list" in f and not (isinstance(f["list"], bool) or f["list"] == "only"):     # 1 and 0 are not true and false (4.21.0)
         out.append(f'{at}: "list" is true, false or "only"')
     if "message" in f and f["message"] not in _msgs().STANDARDS:
         out.append(f'{at}: "message" is one of {", ".join(_msgs().STANDARDS)}')
@@ -1125,7 +1127,8 @@ class Gate:
             return _no(f"the tool {tool} is not in the table")
         if not isinstance(args, dict):
             return _no(f"{tool}: the arguments are not an object")
-        if any(cd == tool and all(k in args and args[k] == v for k, v in fields.items()) for cd, fields in self.closings):
+        if any(cd == tool and all(k in args and _same(args[k], v) for k, v in fields.items())    # as JSON values (4.21.0)
+               for cd, fields in self.closings):
             return _no(f"{tool}: closed by a person")
         key = json.dumps([tool, args], sort_keys=True, default=str)
         if key in self.opened:                          # a person's yes for this exact action: until it runs
@@ -1411,8 +1414,9 @@ class Gate:
             if k not in spec:
                 raise ValueError(f"{tool}: the field {k} is not in the tool's fields")
             t = spec[k].get("type") if isinstance(spec[k], dict) else None
-            if t and not _typed(v, t):
-                raise ValueError(f"{tool}.{k}: must be {t}")
+            ts = t if isinstance(t, list) else [t]      # a field may give several types (4.21.0)
+            if t and not any(_typed(v, x) for x in ts):
+                raise ValueError(f"{tool}.{k}: must be {' or '.join(ts)}")
         self.closings.append((tool, dict(fields)))
 
     def _record(self, r, args, at, case, asks):
@@ -1424,7 +1428,7 @@ class Gate:
             return f"{at}: the company's system did not answer"
         if not isinstance(rec, dict):
             return f"{at.split(',')[0]}: {r['else']}" if "else" in r else \
-                f"{at}: the {r['record']} {args[r['key']]} is not in the company's records"
+                f"{at}: the {r['record']} {_shown(args[r['key']])} is not in the company's records"
         if "field" not in r:                            # the record must exist, nothing more
             return None
         v = rec.get(r["field"])
@@ -1604,8 +1608,8 @@ class Gate:
         lists = [x["list"] for x in (val if isinstance(val, list) else [val]) if isinstance(x, dict) and "list" in x]
         if op in ("equals", "in") and any(self._in_list(n, v) for n in lists):
             return True
-        if not isinstance(v, str):                      # a number, true, false or null: equal as itself, type included
-            return op in ("equals", "in") and any(type(o) is type(v) and o == v for o in self.operands(val)
+        if not isinstance(v, str):                      # a number, true, false or null: equal as a JSON value (true is not 1)
+            return op in ("equals", "in") and any(_same(o, v) for o in self.operands(val)     # numbers by value (4.21.0)
                                                   if not isinstance(o, dict))
         fold = (lambda s: s.casefold()) if case != "exact" else (lambda s: s)
         s = fold(v)
@@ -1815,6 +1819,13 @@ def _same(a, b):
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
     return type(a) is type(b) and a == b
+
+
+def _shown(v):
+    """A value as a reason names it: an object or a list as canonical JSON, so the reason does not hang on the order of
+    its keys (4.21.0); anything else as `str` writes it."""
+    import json
+    return json.dumps(v, sort_keys=True, ensure_ascii=False) if isinstance(v, (dict, list)) else v
 
 
 def _no(reason):
