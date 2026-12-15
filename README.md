@@ -305,6 +305,15 @@ decision, and the gate keeps no memory of a session. The same action on the same
 A planted instruction can make a model want anything. The model can do only what the owner's rules allow, and every
 decision is counted.
 
+## Proven on a formal model
+
+The decision core is also written as a model in [Lean 4](https://lean-lang.org), in [`formal/`](formal/), where a
+computer checks the proofs of what the gate promises: closed by default, a refusal wins over every question to a
+person, a standing approval lifts only a question, fail closed, taking back is immediate, nothing is changed, and the
+order of an action's keys does not matter. `formal/drt.py` runs the compiled model and this engine on the same random
+cases and compares every answer; the proof covers the model, and that comparison is what ties it to the code.
+`cd formal && lake build` checks every proof.
+
 ## The rules: one table per agent
 
 The rules for an agent are one table: the tools it may call, the fields of each, and the lines each value is compared

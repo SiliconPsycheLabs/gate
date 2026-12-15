@@ -1,0 +1,10 @@
+name = "gate_formal"
+version = "0.1.0"
+defaultTargets = ["Gate", "drt"]
+
+[[lean_lib]]
+name = "Gate"
+
+[[lean_exe]]
+name = "drt"
+root = "Main"
