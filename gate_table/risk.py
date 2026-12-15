@@ -23,7 +23,7 @@ For each tool:
 - `records`: the fields bound to the company's records (`requires`); `conditions`: how many CEL conditions the tool has;
 - `way_back`: `declared` (an `undo` tool), `none` (`undo: {"none": ...}`) or `not declared`;
 - `reads_only`: the caller named the tool as one that only reads (`read_only`, from the tool's own definition: the
-  MCP annotation `readOnlyHint`). A version 4 table does not say whether a tool reads or changes something, so a tool
+  MCP annotation `readOnlyHint`), or the table says so with `"effect": "read"` (4.16.0). A table that says neither leaves open whether a tool reads or changes something, so a tool
   nobody named is taken as one that may change something.
 
 The level, by a fixed rule:
@@ -106,7 +106,8 @@ def _tool(tool):
 
 
 def reading(table, read_only=()):
-    tools = {name: {**_tool(spec), "reads_only": name in set(read_only)} for name, spec in (table.get("tools") or {}).items()}
+    tools = {name: {**_tool(spec), "reads_only": name in set(read_only) or (isinstance(spec, dict) and spec.get("effect") == "read")}
+             for name, spec in (table.get("tools") or {}).items()}
     high, medium = [], []
     for name, t in tools.items():
         if t["state"] != "passes":

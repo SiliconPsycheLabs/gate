@@ -143,7 +143,8 @@ TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "ab
               "openings_expire_minutes", "watch", "undo_within_minutes", "approvals"}
 TOOL_KEYS = {"fields", "requires", "present_one_of", "ask", "closed", "about", "bind", "conditions", "opened_by", "reply",
              "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo",
-             "last_good", "handoff"}
+             "last_good", "handoff", "effect"}
+EFFECTS = ("read", "write", "send")     # what a tool does, for people (4.16.0): no decision reads it
 APPROVAL_KEYS = {"tool", "fields", "approved_by", "approved_at", "until", "about"}
 RESERVED = {"value", "args", "principal", "now", "today", "result", "actions"}       # the names an expression reads besides the bound records
 REQUIRE_KEYS = {"record", "key", "field", "rules", "case", "about", "else"}
@@ -207,6 +208,8 @@ def problems(table) -> list[str]:
         for k in set(tool) - TOOL_KEYS:
             out.append(f'{tname}: "{k}" is not a key of a tool ({", ".join(sorted(TOOL_KEYS))})')
         fields = tool.get("fields", {})
+        if "effect" in tool and tool["effect"] not in EFFECTS:
+            out.append(f'{tname}: "effect" says what the tool does, for people: one of {", ".join(EFFECTS)}')
         for k in ("ask", "closed", "reply", "handoff"):
             if k in tool and (not isinstance(tool[k], str) or not tool[k].strip()):
                 out.append(f'{tname}: "{k}" is a text the agent reads, not empty')
@@ -983,7 +986,7 @@ class Gate:
             return None
         now = None
         for i, a in enumerate(self.t["approvals"], 1):
-            if a["tool"] != tool or not all(k in args and args[k] == v for k, v in a["fields"].items()):
+            if a["tool"] != tool or not all(k in args and _same(args[k], v) for k, v in a["fields"].items()):
                 continue
             if "until" in a:
                 if now is None:
@@ -1294,11 +1297,12 @@ class Gate:
         if not lines:
             return None
         stack, texts = [args], []
-        while stack:
-            x = stack.pop()
+        while stack:                                    # an object's keys in a fixed order (4.20.0): the reason does
+            x = stack.pop()                             # not hang on the order the agent wrote them in
             if isinstance(x, dict):
-                texts += [k for k in x if isinstance(k, str)]
-                stack += list(x.values())
+                keys = sorted(x, key=str)
+                texts += [k for k in keys if isinstance(k, str)]
+                stack += [x[k] for k in reversed(keys)]
             elif isinstance(x, list):
                 stack += x
             elif isinstance(x, str):
@@ -1432,7 +1436,7 @@ class Gate:
         return f"{at.split(',')[0]}: {r['else']}" if why and "else" in r else why
 
     def _object(self, args, fields, at, case, asks, other=None):
-        for name in args:
+        for name in sorted(args, key=str):              # in a fixed order (4.20.0), whatever order the action has
             if name not in fields:
                 if other is None:
                     return f"{at}: the field {name} is not in the table"
@@ -1797,6 +1801,20 @@ def _reads_now(part):
     import json
     import re
     return bool(re.search(r"\bnow\b", json.dumps(part or {}, default=str)))
+
+
+def _same(a, b):
+    """Equal as JSON values (4.20.0): true is not 1 and false is not 0, "500" is not 500, at any depth; numbers by their
+    value. What an approval holds covers only the very values the person approved."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
 
 
 def _no(reason):

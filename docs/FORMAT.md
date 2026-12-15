@@ -91,6 +91,7 @@ draft with them.
 | `moves` | the state each record is left in after the tool runs, read when a plan is decided |
 | `opening_expires_minutes` | as the table's `openings_expire_minutes`, for this tool |
 | `about` | a sentence for people |
+| `effect` | what the tool does, for people: `read`, `write` or `send` (a message or a document leaves the company); read by the agent's list of tools and by `risk.py`, never by a decision (version 4.16.0) |
 | `watch` | the watched categories every action of the tool belongs to (names from the table's `watch`) |
 | `undo` | the action that puts back what the tool did: `{"tool": a tool of the table, "args": {field: {"from": a field of this tool} or {"value": a value}}, "about": a sentence, "within_minutes": n, "second_person": true}`, or `{"none": why}` for a tool with no way back; below |
 
