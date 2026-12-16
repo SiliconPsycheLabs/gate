@@ -148,6 +148,23 @@ was left out. Agents can read the team's file but not write it.
 person, and the rules that stopped the most calls. It also writes the same as a page, `~/.splabs-gate/report.html`.
 Nothing is sent anywhere.
 
+### How each agent works and what it reaches
+
+`splabs-gate flow` reads the log after the fact and shows, for each agent, every session as its steps in order (read,
+write, delete, network, git, delegation, run), the agent's usual session, and the sessions that depart from it: a
+session that reaches something the agent's other sessions almost never reach (a credential, a sensitive file, a server
+it writes to, a risky operation such as a force push), or where one kind of step weighs far more than usual.
+
+`splabs-gate map` shows, for each agent, the files it reached (by how sensitive they are), the servers (read or
+written, and by which route) and the credentials (with the server each was used with, flagged when it is not the
+service it belongs to), next to what the gate stopped ("tried").
+
+Both take `--days N`, `--agent NAME` and `--json`, and write a page beside the report (`flow.html`, `map.html`). The
+facts a log cannot hold (your production and internal servers, which service each secret belongs to, your sensitive
+folders, your own programs that reach a server) go in `~/.splabs-gate/intel.toml`, on top of general defaults;
+`splabs-gate map --show-settings` prints the settings in force as a file to keep. Nothing here decides at the gate, and
+nothing is sent anywhere.
+
 ### Sharing with your own account (off unless you turn it on)
 
 Nothing leaves your machine by default. If you have an account on splabs.io and want your decisions in its console,
@@ -244,6 +261,7 @@ each agent, next to the counts.
 ```
 splabs-gate init | status | log [-n N] | test | mode MODE | tools [add NAME --agent AGENT]
 splabs-gate proposals | apply ID | reject ID | rules [list|show|add] | team [init|check] | report [--days N]
+splabs-gate flow [--days N] [--agent NAME] [--json] | map [--days N] [--agent NAME] [--json] [--show-settings]
 splabs-gate share [on|off|preview|send]
 splabs-gate uninstall
 ```
