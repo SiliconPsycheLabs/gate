@@ -13,6 +13,8 @@
     splabs-gate rules [list|show|add] ready-made rule packs, signed; `add` shows the change and asks you to confirm
     splabs-gate team [init|check]    the team's rules in the repository (.splabs-gate/team.json), which only tighten
     splabs-gate report [--days 7]    what passed, was stopped and was asked, per agent; also as a page (report.html)
+    splabs-gate flow [--days 30]     how each agent works: each session as its steps, the usual shape, the departures
+    splabs-gate map [--days 30]      what each agent reaches: paths, hosts and credentials, reached and tried
     splabs-gate share [on|off|preview|send]   send the log to your own hosted account: off unless you turn it on
     splabs-gate otel [on|off|preview|send]    send the decisions to an OpenTelemetry receiver: off unless you turn it on
 
@@ -954,6 +956,65 @@ def cmd_report(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- flow and map (read the log, never decide)
+
+def _intel_sessions(args):
+    from . import intel as I
+    base = L.home()
+    settings = I.load_settings(base, Path(args.settings) if args.settings else None)
+    rows = I.local_rows(base, args.days, args.agent)
+    return I, settings, I.read_sessions(rows, settings, L.user_home())
+
+
+def cmd_flow(args) -> int:
+    I, settings, sessions = _intel_sessions(args)
+    d = I.flow(sessions, settings)
+    print(f"How each agent works, the last {args.days} days:")
+    if not d["agents"]:
+        print("  no decisions yet")
+    for a in d["agents"]:
+        usual = ", ".join(f"{k} {v:.0f}%" for k, v in a["usual_share"].items() if v)
+        print(f"  {NAMES.get(a['agent'], a['agent'])}: {a['sessions']} sessions, {a['steps']} steps; usual session: {usual}")
+        for dp in a["departures"][:10]:
+            what = [f"{n['what']} {n['value']}" for n in dp["new"][:4]] + [f"{u['kind']} {u['share']}% (usual {u['median']}%)"
+                                                                         for u in dp["unusual"]]
+            print(f"    departs: session {dp['session']} ({(dp['first'] or '')[:16]}): {'; '.join(what)}")
+    path = L.home() / "flow.html"
+    L._atomic_write(path, I.flow_html(d, args.days))
+    print(f"The same as a page: {path}")
+    if args.json:
+        print(json.dumps(d, indent=1))
+    return 0
+
+
+def cmd_map(args) -> int:
+    I, settings, sessions = _intel_sessions(args)
+    if args.show_settings:
+        print(I.settings_toml(settings), end="")
+        print(f"# keep it as {L.home() / 'intel.toml'} and edit it; the defaults stay underneath")
+        return 0
+    d = I.reach_map(sessions, settings)
+    print(f"What each agent reaches, the last {args.days} days:")
+    if not d["agents"]:
+        print("  no decisions yet")
+    for a in d["agents"]:
+        tiers = ", ".join(f"{t} {n}" for t, n in sorted(a["paths_by_tier"].items()))
+        print(f"  {NAMES.get(a['agent'], a['agent'])}: {len(a['paths'])} paths ({tiers}), {len(a['hosts'])} hosts, "
+              f"{len(a['credentials'])} credentials")
+        if a["sensitive_written"]:
+            print("    sensitive paths written: " + ", ".join(a["sensitive_written"][:8]))
+        if a["hosts_written_outside"]:
+            print("    outside hosts written to: " + ", ".join(a["hosts_written_outside"][:8]))
+        if a["credentials_unpaired"]:
+            print("    credentials used with a host your settings do not pair them with: " + ", ".join(a["credentials_unpaired"]))
+    path = L.home() / "map.html"
+    L._atomic_write(path, I.map_html(d, args.days))
+    print(f"The same as a page: {path}")
+    if args.json:
+        print(json.dumps(d, indent=1))
+    return 0
+
+
 # ---------------------------------------------------------------- sharing (opt-in)
 
 def cmd_share(args) -> int:
@@ -1118,6 +1179,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_report)
+    for name, fn, what in (("flow", cmd_flow, "how each agent works, and flow.html"),
+                           ("map", cmd_map, "what each agent reaches, and map.html")):
+        s = sub.add_parser(name, help=what)
+        s.add_argument("--days", type=int, default=30)
+        s.add_argument("--agent", default=None)
+        s.add_argument("--settings", default="", help="a settings file other than ~/.splabs-gate/intel.toml")
+        s.add_argument("--json", action="store_true")
+        if name == "map":
+            s.add_argument("--show-settings", action="store_true", help="print the settings in force, as a file to keep")
+        s.set_defaults(fn=fn, show_settings=False)
     args = p.parse_args(argv)
     return args.fn(args)
 

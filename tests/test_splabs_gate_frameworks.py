@@ -98,7 +98,9 @@ def test_langchain_tools_behind_the_gate():
 
 
 def test_openai_agents_function_tools_behind_the_gate():
-    pytest.importorskip("agents")
+    agents = pytest.importorskip("agents")
+    if not hasattr(agents, "Agent"):         # a folder named agents on the path, not the openai-agents package
+        pytest.skip("openai-agents is not installed")
     from agents import Agent, function_tool
     from agents.tool_context import ToolContext
     from splabs_gate.openai_agents import gate_agent
