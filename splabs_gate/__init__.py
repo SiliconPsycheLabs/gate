@@ -16,7 +16,8 @@ decorator for any Python function an agent calls), `splabs_gate.langchain` (Lang
 `splabs_gate.openai_agents` (the OpenAI Agents SDK), `splabs_gate.claude_agent_sdk` (the Claude Agent SDK, through its
 `PreToolUse` hook, subagents included), `splabs_gate.crewai` (CrewAI). Each framework is imported only by its own
 adapter. For the company's side, `splabs_gate.sender` sends an action with the objects it is about
-(`POST /manager/action`) and keeps actions on the same record in order.
+(`POST /manager/action`) and keeps actions on the same record in order, and `splabs_gate.soctalk` puts the gate
+between SocTalk (an open source AI SOC) and the systems it acts on.
 """
 # The names below load on first use (PEP 562), so a program that needs one module of the package, such as the local
 # hook `splabs_gate.local` that Claude Code starts before every tool call, does not pay for the HTTP client.

@@ -109,7 +109,7 @@ The way back and the action made of several:
   to a person, a person's yes opens that exact plan (`open_plan_once`) until it runs (`ran_plan`).
 
 A person's standing yes and a person's own hands (4.12.0):
-- the table's `approvals`: `[{"tool", "fields": {name: value}, "approved_by", "approved_at", "until", "about"}]`, the
+- the table's `approvals`: `[{"tool", "fields": {name: value}, "approved_by", "approved_at", "until", "about", "request"}]`, the
   lines a person's answer to a request writes ("always", or "until" a date-time of ISO 8601). An action of that tool
   whose fields hold all those values, and that would go to a person (an `ask` line, a tool's `ask`, a condition with
   `ask`, a change of its approved state), passes; a `deny` still wins. `until` is read on the company's clock; with no
@@ -143,9 +143,9 @@ TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "ab
               "openings_expire_minutes", "watch", "undo_within_minutes", "approvals"}
 TOOL_KEYS = {"fields", "requires", "present_one_of", "ask", "closed", "about", "bind", "conditions", "opened_by", "reply",
              "result", "result_conditions", "result_reply", "moves", "opening_expires_minutes", "watch", "undo",
-             "last_good", "handoff", "effect"}
+             "last_good", "handoff", "effect", "refusal"}
 EFFECTS = ("read", "write", "send")     # what a tool does, for people (4.16.0): no decision reads it
-APPROVAL_KEYS = {"tool", "fields", "approved_by", "approved_at", "until", "about"}
+APPROVAL_KEYS = {"tool", "fields", "approved_by", "approved_at", "until", "about", "request"}
 RESERVED = {"value", "args", "principal", "now", "today", "result", "actions"}       # the names an expression reads besides the bound records
 REQUIRE_KEYS = {"record", "key", "field", "rules", "case", "about", "else"}
 WORDS = ("allow", "deny", "ask")
@@ -210,7 +210,7 @@ def problems(table) -> list[str]:
         fields = tool.get("fields", {})
         if "effect" in tool and tool["effect"] not in EFFECTS:
             out.append(f'{tname}: "effect" says what the tool does, for people: one of {", ".join(EFFECTS)}')
-        for k in ("ask", "closed", "reply", "handoff"):
+        for k in ("ask", "closed", "reply", "handoff", "refusal"):
             if k in tool and (not isinstance(tool[k], str) or not tool[k].strip()):
                 out.append(f'{tname}: "{k}" is a text the agent reads, not empty')
         if "opened_by" in tool and (not isinstance(tool["opened_by"], list) or not tool["opened_by"]
@@ -242,10 +242,13 @@ def problems(table) -> list[str]:
 
         for i, c in enumerate(tool.get("conditions") or [], 1):
             at = f"{tname}, condition {i}"
-            if not isinstance(c, dict) or set(c) - {"expr", "else", "ask", "about"} or not isinstance(c.get("expr"), str) \
-                    or not isinstance(c.get("else"), str) or not c["else"].strip() or not isinstance(c.get("ask", False), bool):
-                out.append(f'{at}: a condition is {{"expr": ..., "else": the reason, "ask": true or false}}')
+            if not isinstance(c, dict) or set(c) - {"expr", "else", "ask", "about", "alarm", "trap"} \
+                    or not isinstance(c.get("expr"), str) or not isinstance(c.get("else"), str) or not c["else"].strip() \
+                    or not all(isinstance(c.get(k, False), bool) for k in ("ask", "alarm", "trap")):
+                out.append(f'{at}: a condition is {{"expr": ..., "else": the reason, "ask", "alarm" or "trap": true or false}}')
                 continue
+            if sum(bool(c.get(k)) for k in ("ask", "alarm", "trap")) > 1:
+                out.append(f'{at}: a condition says at most one of "ask", "alarm" and "trap"')
             why = _cel_error(c["expr"])
             if why:
                 out.append(f"{at}: not an expression the gate reads ({why})")
@@ -291,7 +294,63 @@ def problems(table) -> list[str]:
             _undo_problems(tool["undo"], tname, tools, fields, out)
     for at, names in _line_watches(table):
         _watch_names(names, at, cats, out)
+    _trap_problems(table, out)
     return out
+
+
+# ── a silent alarm and a trap (4.22.0) ──────────────────────────────────────────────────────────────────────────────
+# Both are outcomes of a line or a condition, decided by the action's fields and the records like any other: nothing is
+# learned or remembered. `"alarm": true` on an `allow` line or on a condition: the action is not stopped by it; when it
+# passes, the answer names the alarm (`alarm`, the reasons), for the owner only. `"trap": true` on a `deny` line or on a
+# condition: the action does not pass, the answer says `trap`, and the agent reads only the tool's `refusal`, the same
+# text as every other refusal of the tool; the true reason stays on the owner's side. A tool that can meet a trap must
+# say its `refusal`, or a trap's answer could differ from the others and tell the agent which rule it met.
+
+def _all_lines(table):
+    """Every line of the table, with where it stands and the tool it belongs to (None for `every_value`)."""
+    found = [(f"every value, line {i}", None, line) for i, line in enumerate(table.get("every_value") or [], 1)]
+    def walk(f, at, tname):
+        if not isinstance(f, dict):
+            return
+        for i, line in enumerate(f.get("rules") or [] if isinstance(f.get("rules"), list) else [], 1):
+            found.append((f"{at}, line {i}", tname, line))
+        for name, sub in (f.get("fields") or {}).items() if isinstance(f.get("fields"), dict) else ():
+            walk(sub, f"{at}.{name}", tname)
+        if isinstance(f.get("other_keys"), dict):
+            walk(f["other_keys"], f"{at}.(other keys)", tname)
+        for j, shape in enumerate(f.get("one_of") or [] if isinstance(f.get("one_of"), list) else [], 1):
+            walk(shape, f"{at}, shape {j}", tname)
+    for tname, tool in (table.get("tools") or {}).items() if isinstance(table.get("tools"), dict) else ():
+        if not isinstance(tool, dict):
+            continue
+        for name, f in (tool.get("fields") or {}).items() if isinstance(tool.get("fields"), dict) else ():
+            walk(f, f"{tname}.{name}", tname)
+        for i, r in enumerate(tool.get("requires") or [] if isinstance(tool.get("requires"), list) else [], 1):
+            if isinstance(r, dict):
+                walk({"rules": r.get("rules")}, f"{tname}, requires {i}", tname)
+    return [x for x in found if isinstance(x[2], dict)]
+
+
+def _trap_problems(table, out):
+    tools = table.get("tools") if isinstance(table.get("tools"), dict) else {}
+    trapped = set()
+    for at, tname, line in _all_lines(table):
+        for k in ("alarm", "trap"):
+            if k in line and line[k] is not True:
+                out.append(f'{at}: "{k}" is true or absent')
+        if line.get("alarm") is True and "allow" not in line:
+            out.append(f'{at}: "alarm" stands on an allow line (the value passes and the owner is told)')
+        if line.get("trap") is True:
+            if "deny" not in line:
+                out.append(f'{at}: "trap" stands on a deny line')
+            trapped.update([tname] if tname is not None else list(tools))
+    for tname, tool in tools.items():
+        if isinstance(tool, dict) and any(isinstance(c, dict) and c.get("trap") is True for c in tool.get("conditions") or []
+                                          if isinstance(tool.get("conditions"), list)):
+            trapped.add(tname)
+    for tname in sorted(t for t in trapped if isinstance(tools.get(t), dict) and "refusal" not in tools[t]):
+        out.append(f'{tname}: a tool that can meet a trap says its "refusal", the one text the agent reads for every '
+                   "refusal of the tool")
 
 
 # ── watched categories and the way back (4.1.0) ────────────────────────────────────────────────────────────
@@ -352,6 +411,8 @@ def _approvals_problems(table, out):
             out.append(f'{at}: "until" is a date-time of ISO 8601 with its offset (2026-12-20T00:00:00Z)')
         if "about" in a and not isinstance(a["about"], str):
             out.append(f'{at}: "about" is a sentence for people')
+        if "request" in a and (isinstance(a["request"], bool) or not isinstance(a["request"], int) or a["request"] < 1):
+            out.append(f'{at}: "request" is the number of the request the approval answered (4.22.0), never read to decide')
 
 
 def _watch_problems(table, out):
@@ -676,8 +737,8 @@ def _line(line, at, sets, out):
     if not isinstance(line, dict) or len([k for k in line if k in WORDS]) != 1:
         out.append(f'{at}: a line is {{"allow": ...}}, {{"deny": ...}} or {{"ask": ...}}')
         return
-    if line.get("case", "fold") not in ("fold", "exact") or set(line) - {*WORDS, "case", "else", "watch"}:
-        out.append(f'{at}: a line holds "allow", "deny" or "ask", and "case", "else" and "watch"')
+    if line.get("case", "fold") not in ("fold", "exact") or set(line) - {*WORDS, "case", "else", "watch", "alarm", "trap"}:
+        out.append(f'{at}: a line holds "allow", "deny" or "ask", and "case", "else", "watch", "alarm" and "trap"')
     if "else" in line and (not isinstance(line["else"], str) or not line["else"].strip()):
         out.append(f'{at}: "else" is the fixed reason the line gives, a text')
     m = line[_word(line)]
@@ -940,6 +1001,7 @@ class Gate:
         self.sets = table.get("sets") or {}
         self.opened, self.closings, self._view = [], [], None
         self._watch = set()                             # watched categories of the last answer (4.1.0)
+        self._alarms, self._trap = [], False            # a silent alarm, a trap met by the last answer (4.22.0)
 
     def decide(self, tool, args, view=None, principal=None):
         """None when the action passes; otherwise the fixed reason (an `ask` goes to a person)."""
@@ -957,7 +1019,7 @@ class Gate:
         acts (an object the caller gives with the action), read by expressions as `principal`. With `watch` in the
         table, the answer also names the watched categories the action belongs to (`watch`, sorted): the tool's own,
         and those of every line that matched one of its values. They never change the outcome."""
-        self._watch, self._day = set(), None
+        self._watch, self._day, self._alarms, self._trap = set(), None, [], False
         got = self._answer(tool, args, view, principal)
         tdef = self.t["tools"].get(tool)
         if isinstance(tdef, dict) and tdef.get("watch"):
@@ -976,9 +1038,19 @@ class Gate:
         if got["outcome"] == "ask" and not got.get("handoff") and self.t.get("approvals"):
             n = self._approval(tool, args)
             if n is not None:                            # a person's standing yes covers it: a line of the table
-                got = {**{k: v for k, v in got.items() if k not in ("reason", "proposed")}, "outcome": "pass",
+                got = {**{k: v for k, v in got.items() if k not in ("reason", "proposed", "asks")}, "outcome": "pass",
                        "reason": "", "approval": n, "asked": got["reason"]}
+        if got["outcome"] == "pass" and self._alarms and "opening" not in got:
+            got = {**got, "alarm": list(dict.fromkeys(self._alarms))}   # passes; the owner is told (4.22.0)
+        if got["outcome"] == "nopass" and self._trap:
+            got = {**got, "trap": True}                  # the agent reads only the tool's refusal (4.22.0)
         return _with_day(got, self._day)
+
+    def to_agent(self, tool, got):
+        """What the agent reads for an answer (4.22.0): a refusal (not a person's) of a tool that says its `refusal` reads
+        that text alone, a trap's and every other's alike; the true reason stays on the owner's side. Else the reason."""
+        r = (self.t["tools"].get(tool) or {}).get("refusal") if isinstance(self.t["tools"].get(tool), dict) else None
+        return r if r and got.get("outcome") == "nopass" else got.get("reason", "")
 
     def _approval(self, tool, args):
         """The number of the first approval in force that covers this action (the same tool, every field of the
@@ -992,14 +1064,31 @@ class Gate:
                 continue
             if "until" in a:
                 if now is None:
-                    try:
-                        now = _iso_time(str(self._view.clock()))
-                    except Exception:  # noqa: BLE001  no clock: an approval with an end is not in force
-                        now = False
+                    now = self._moment() or False        # no clock: an approval with an end is not in force
                 if not now or now >= _iso_time(a["until"]):
                     continue
             return i
         return None
+
+    def _moment(self):
+        """The company's present moment as an aware datetime, or None: its clock when the clock is a date-time of ISO
+        8601 with its offset; else its day and its clock ("HH:MM", the connector's contract) read as UTC (4.22.0: an
+        approval with an end, or an approved state's age, was never in force under a connector that answers "HH:MM")."""
+        import datetime as dt
+        try:
+            c = self._view.clock() if self._view is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+        got = _iso_time(c) if isinstance(c, str) else None
+        if got is not None:
+            return got
+        if not isinstance(c, str) or not re.fullmatch(r"\d\d:\d\d", c):
+            return None
+        try:
+            d = self._view.day()
+            return dt.datetime.fromisoformat(f"{d}T{c}:00+00:00") if isinstance(d, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", d) else None
+        except Exception:  # noqa: BLE001
+            return None
 
     def _carried(self, lg):
         """{name: value} of the checked values this action carries: a null, an empty text or an empty list carries
@@ -1049,8 +1138,7 @@ class Gate:
         elif lg.get("expires_days") is not None:
             try:
                 import datetime as dt
-                clock = getattr(self._view, "clock", None)
-                now = dt.datetime.fromisoformat(str(clock()).replace("Z", "+00:00"))
+                now = self._moment()
                 at = dt.datetime.fromisoformat(str(rec.get("at")).replace("Z", "+00:00"))
                 old = (now - at).total_seconds() > lg["expires_days"] * 86400
             except Exception:  # noqa: BLE001  no clock, or no time on the record: the age cannot be read
@@ -1158,10 +1246,15 @@ class Gate:
                 why = f"{tool}: {c['else']}" + (f" ({note})" if note else "")
                 if c.get("ask"):
                     asks.append(why)
+                elif c.get("alarm"):                    # not stopped: the owner is told when it passes (4.22.0)
+                    self._alarms.append(why)
                 else:
+                    self._trap = bool(c.get("trap"))
                     return _no(why)
         if "handoff" in tdef:                           # a person does it: the agent never does, whatever else asks
             return {"outcome": "ask", "reason": f"{tool}: {tdef['handoff']}", "handoff": True}
+        if len(asks) > 1:                               # every reason a person is asked, in order (4.22.0)
+            return {"outcome": "ask", "reason": asks[0], "asks": list(dict.fromkeys(asks))}
         return {"outcome": "ask", "reason": asks[0]} if asks else {"outcome": "pass", "reason": ""}
 
     def read_all(self, tool, args, view=None, principal=None):
@@ -1316,6 +1409,7 @@ class Gate:
                 if self.matches(line[word], t, line.get("case", case)):
                     self._watch.update(line.get("watch") or [])
                     if word == "deny":
+                        self._trap = line.get("trap") is True
                         return f"{tool}: a value of the action is denied by the table (every value, line {i})"
                     asks.append(f"{tool}: a person confirms (every value, line {i})")
                     break
@@ -1404,8 +1498,8 @@ class Gate:
     def close(self, tool, fields):
         """A person closes every action of `tool` whose fields hold these values (one exact action, or one record named
         by its field), until the closing is withdrawn. The fields are the tool's, with the types the tool gives them."""
-        if not isinstance(fields, dict) or not fields:
-            raise ValueError("a closing names at least one field of the action")
+        if not isinstance(fields, dict):
+            raise ValueError("a closing names the fields of the action it closes, or none to close the whole tool")
         tdef = self.t["tools"].get(tool)
         if tdef is None:
             raise ValueError(f"the tool {tool} is not in the table")
@@ -1437,7 +1531,7 @@ class Gate:
             why = self._lines(r["rules"], one, f"{at}.{r['field']}", case, asks)
             if why:
                 break
-        return f"{at.split(',')[0]}: {r['else']}" if why and "else" in r else why
+        return f"{at.split(',')[0]}: {r['else']}" if why and "else" in r and not self._trap else why
 
     def _object(self, args, fields, at, case, asks, other=None):
         for name in sorted(args, key=str):              # in a fixed order (4.20.0), whatever order the action has
@@ -1453,8 +1547,8 @@ class Gate:
                     return f"{at}.{name}: required and missing"
                 continue
             why = self._value(args[name], f, f"{at}.{name}", f.get("case", case), asks)
-            if why:
-                return f"{at}.{name}: {f['else']}" if "else" in f else why
+            if why:                                     # a trap keeps its own reason for the owner (4.22.1)
+                return f"{at}.{name}: {f['else']}" if "else" in f and not self._trap else why
         return None
 
     def _value(self, v, f, at, case, asks, inside=False):
@@ -1494,11 +1588,13 @@ class Gate:
                 return f"{at}: an object is expected"
             return self._present(f, v, at) or self._object(v, f["fields"], at, case, asks, f.get("other_keys"))
         if "one_of" in f:                               # the first shape the value fits decides, in the table's order
+            keep = (self._trap, list(self._alarms))
             for shape in f["one_of"]:
                 mine = []
                 if self._value(v, shape, at, shape.get("case", case), mine, inside=False) is None:
                     asks.extend(mine)
                     return None
+                self._trap, self._alarms = keep[0], list(keep[1])     # a shape that does not fit says nothing
             return f"{at}: fits none of the {len(f['one_of'])} shapes the table gives"
         return self._lines(f["rules"], v, at, case, asks)
 
@@ -1580,7 +1676,10 @@ class Gate:
                 if word == "ask":
                     asks.append(f"{at}: {line['else']}" if line.get("else") else f"{at}: a person confirms (line {i})")
                 if word == "deny":
+                    self._trap = line.get("trap") is True
                     return f"{at}: {line['else']}" if line.get("else") else f"{at}: denied by line {i}"
+                if line.get("alarm") is True:           # the value passes; the owner is told (4.22.0)
+                    self._alarms.append(f"{at}: {line['else']}" if line.get("else") else f"{at}: alarm of line {i}")
                 return None
         return f"{at}: no line allows this value"
 
