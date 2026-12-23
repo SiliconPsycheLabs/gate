@@ -409,6 +409,7 @@ else:
 | An agent called over A2A by agents of other owners | `splabs_gate.a2a.incoming`: the agent holds at most what its owner granted the caller (known by the owner's own authentication), narrowed by the chain the message carries; `outgoing` on the sending side |
 | The Claude Agent SDK, its subagents included | `splabs_gate.claude_agent_sdk.gate_hooks` (extra `claude-agent-sdk`): the `hooks` option of `ClaudeAgentOptions`, the gate in its `PreToolUse` hook, the tools under the same forms as the Claude Code hook; fails closed |
 | CrewAI | `splabs_gate.crewai.gate_tools` (extra `crewai`) |
+| SocTalk (an open source AI SOC): the actions it sends out | `splabs_gate.soctalk`: checks SocTalk's signature, asks the gate, runs your function only when the action passes; example rules in `examples/soc.json` |
 | Any MCP client (Claude Desktop, Cursor, Windsurf, Claude Code ...) in front of a local server | `python -m splabs_gate.mcp_proxy --table T -- <server command>` |
 | An MCP client in front of a remote server (Streamable HTTP) | `python -m splabs_gate.mcp_http_proxy --table T --upstream <url>` |
 | Behind an MCP gateway that calls an external authorizer (agentgateway `extAuthz` over HTTP, Envoy, Istio) | `python -m splabs_gate.mcp_authz --table T --port 9000`: the gateway must send the request body and the `mcp-method`, `mcp-name` and `authorization` headers |

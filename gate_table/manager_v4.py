@@ -219,6 +219,15 @@ def decide(table, action, view, state=None, translation=None, checked=False):
         rec["handoff"] = True
     if got.get("proposed"):                              # the watched values that differ, for the person's card
         rec["reads"] = {**rec["reads"], "proposed": list(got["proposed"])}
+    if got.get("alarm"):                                 # a silent alarm (4.22.0): passed, the owner is told; kept
+        rec["alarm"] = list(got["alarm"])                # with the record, never in what the agent reads
+        rec["reads"] = {**rec["reads"], "alarm": list(got["alarm"])}
+    if got.get("trap"):                                  # a trap (4.22.0): did not pass; the agent reads the refusal
+        rec["trap"] = True
+        rec["reads"] = {**rec["reads"], "trap": True}
+    if got.get("asks"):                                  # every reason a person is asked, in order (4.22.0)
+        rec["reads"] = {**rec["reads"], "asks": list(got["asks"])}
+    rec["to_agent"] = g.to_agent(door, got)              # what the agent reads: the tool's refusal, or the reason
     if got.get("approval"):                              # a person's standing yes let it through (4.12.0)
         rec["reads"] = {**rec["reads"], "approval": got["approval"], "asked": got.get("asked", "")}
         rec["rule"] = f"{door}:approval {got['approval']}"

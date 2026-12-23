@@ -268,6 +268,26 @@ pass", and a person opens that exact action with `/manager/open`.
 These are the person's, not the gate's memory of a conversation: the state the service hands to the engine is the
 openings and closings of these rules, nothing of the session.
 
+## A silent alarm and a trap: `alarm`, `trap`, `refusal` (engine 4.22.0)
+
+```json
+"send_out": {
+  "refusal": "send_out: the action does not pass",
+  "fields": {"to": {"rules": [{"deny": {"equals": "planted@acme.example"}, "trap": true, "else": "a planted address"},
+                              {"allow": {"ends_with": "@acme.example"}}]},
+             "amount": {"type": "number", "any": true}},
+  "conditions": [{"expr": "args.amount <= 400.0", "alarm": true, "else": "an amount near the limit"}]}
+```
+
+- **A silent alarm**: `"alarm": true` on an `allow` line or on a condition. It does not stop the action; when the action
+  passes, the answer names the alarm (`alarm`, the reasons) for the owner. It is never in what the agent reads.
+- **A trap**: `"trap": true` on a `deny` line or on a condition. The action does not pass, the answer says `trap`, and the
+  agent reads only the tool's `refusal`.
+- **`refusal`**: the one text the agent reads for every refusal of the tool that is not a person's. A tool that can meet a
+  trap must have one. The reasons stay on the owner's side.
+
+A condition says at most one of `ask`, `alarm` and `trap`.
+
 ## The way back: `result`
 
 A tool's `result` is a field spec for what it returns (fields, checks, lines, shapes); its `result_conditions` are
