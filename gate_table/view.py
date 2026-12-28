@@ -91,17 +91,26 @@ class Guarded:
         return _In()
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):    # the token goes to the address the owner set, never elsewhere
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class HttpView:
     """A connector reached over HTTPS: POST {"call": name, "args": [...]} -> {"value": ...}. The connector is the
     company's; this client only carries the seven questions and a bearer token the company issued for it."""
 
-    def __init__(self, url, token, timeout=3.0):
+    def __init__(self, url, token, timeout=3.0, opener=None):
         self.url, self.token, self.timeout = url, token, timeout
+        self.opener = opener or _OPENER
 
     def _ask(self, call, *args):
         req = urllib.request.Request(self.url, json.dumps({"call": call, "args": list(args)}).encode(),
                                      {"Content-Type": "application/json", "Authorization": "Bearer " + self.token})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+        with self.opener.open(req, timeout=self.timeout) as r:
             return json.loads(r.read())["value"]
 
     def record(self, kind, key):

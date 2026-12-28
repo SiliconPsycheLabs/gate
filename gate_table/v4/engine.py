@@ -137,6 +137,7 @@ Sequences and the return channel (increment 2):
 """
 from __future__ import annotations
 import re
+from hashlib import blake2b
 
 OPS = ("equals", "starts_with", "ends_with", "contains", "wildcard", "in", "min", "max", "expr")
 TABLE_KEYS = {"gate", "version", "case", "sets", "tools", "table", "source", "about", "every_value", "results", "plans",
@@ -771,25 +772,66 @@ def _line(line, at, sets, out):
         out.append(f"{at}: {op} needs an operand")
 
 
-_CEL = {}
+_CEL = {}                                               # expression text -> its program, the last ones used
+_CEL_MAX = 512                                          # programs a process keeps (4.22.2): memory does not grow with the tables
+_SOUND = set()                                          # fingerprints of the expressions found readable (4.22.2)
+_SOUND_MAX = 100_000
+
+
+class _Pos:
+    """Where a piece of an expression is: the line and the column CEL's errors name, nothing else."""
+    __slots__ = ("empty", "line", "column")
+
+
+def _slim(tree):
+    """The parser hangs a full record of positions on every node of an expression, about four fifths of its memory;
+    only the line and the column are ever read. Each node keeps those two, shared between nodes that start together."""
+    seen, stack = {}, [tree]
+    while stack:
+        node = stack.pop()
+        m = node.meta
+        key = (m.empty, getattr(m, "line", None), getattr(m, "column", None))
+        pos = seen.get(key)
+        if pos is None:
+            pos = seen[key] = _Pos()
+            pos.empty = m.empty
+            if hasattr(m, "line"):
+                pos.line, pos.column = m.line, m.column
+        node._meta = pos
+        node.children = list(node.children)             # the parser's list has room to spare
+        stack.extend(c for c in node.children if hasattr(c, "children"))
+    return tree
 
 
 def _cel(expr):
-    """One CEL program per expression text, kept: CEL is deterministic and has no side effects. `sum` adds a list."""
-    if expr not in _CEL:
-        import celpy
-        if not _NUMBER_OPS:
-            _NUMBER_OPS.update(_number_ops())
-        env = celpy.Environment()
-        _CEL[expr] = env.program(env.compile(expr), functions={
-            "sum": lambda xs: celpy.celtypes.DoubleType(sum(float(x) for x in xs)),
-            "lowerAscii": lambda x: celpy.celtypes.StringType(str(x).lower()),     # CEL's string extension
-            "upperAscii": lambda x: celpy.celtypes.StringType(str(x).upper()),
-            "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))]),
-            "flatten": _flatten, "split": _split, "findAll": _find_all, "replace": _replace, "inNet": _in_net, "touchesNet": _touches_net,
-            "message": _message_cel,
-            **_NUMBER_OPS})
-    return _CEL[expr]
+    """One CEL program per expression text, the last `_CEL_MAX` used are kept: CEL is deterministic and has no side
+    effects, so a program made again is the same program. No lock: two threads may make the same one, never a wrong one."""
+    prog = _CEL.pop(expr, None)
+    if prog is None:
+        prog = _program(expr)
+    _CEL[expr] = prog                                   # back at the end: the first of the dict is the one unused for longest
+    while len(_CEL) > _CEL_MAX:
+        try:
+            _CEL.pop(next(iter(_CEL)), None)
+        except (StopIteration, RuntimeError):           # another thread changed it meanwhile: the next call trims
+            break
+    return prog
+
+
+def _program(expr):
+    """The program of an expression. `sum` adds a list."""
+    import celpy
+    if not _NUMBER_OPS:
+        _NUMBER_OPS.update(_number_ops())
+    env = celpy.Environment()
+    return env.program(_slim(env.compile(expr)), functions={
+        "sum": lambda xs: celpy.celtypes.DoubleType(sum(float(x) for x in xs)),
+        "lowerAscii": lambda x: celpy.celtypes.StringType(str(x).lower()),     # CEL's string extension
+        "upperAscii": lambda x: celpy.celtypes.StringType(str(x).upper()),
+        "zip": lambda a, b: celpy.json_to_cel([{"a": x, "b": y} for x, y in zip(list(a), list(b))]),
+        "flatten": _flatten, "split": _split, "findAll": _find_all, "replace": _replace, "inNet": _in_net, "touchesNet": _touches_net,
+        "message": _message_cel,
+        **_NUMBER_OPS})
 
 
 def _split(s, sep):
@@ -924,10 +966,19 @@ def _flatten(xs):
 
 
 def _cel_error(expr):
+    """Why an expression cannot be read, or None. A table is read again at every decision: an expression found readable
+    is remembered by its fingerprint, so reading a table does not need the programs of all its expressions."""
+    mark = blake2b(expr.encode("utf-8", "surrogatepass"), digest_size=16).digest() if isinstance(expr, str) else None
+    if mark is not None and mark in _SOUND:
+        return None
     try:
         _cel(expr)
     except Exception as e:  # noqa: BLE001
         return f"{type(e).__name__}: {str(e).splitlines()[0][:120] if str(e) else ''}"
+    if mark is not None:
+        if len(_SOUND) >= _SOUND_MAX:
+            _SOUND.clear()
+        _SOUND.add(mark)
     return None
 
 
